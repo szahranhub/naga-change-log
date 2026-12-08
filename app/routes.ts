@@ -11,6 +11,7 @@ export default [
     index("routes/app._index.tsx"),
     route("log", "routes/app.log.tsx"),
     route("log/:id", "routes/app.log.$id.tsx"),
+    route("insights", "routes/app.insights.tsx"),
     route("inventory", "routes/app.inventory._index.tsx"),
     route("inventory/alerts", "routes/app.inventory.alerts.tsx"),
     route("inventory/stockouts", "routes/app.inventory.stockouts.tsx"),
