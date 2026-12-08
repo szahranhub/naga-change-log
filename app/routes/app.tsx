@@ -17,9 +17,11 @@ export default function App() {
   return (
     <AppProvider apiKey={apiKey}>
       <ui-nav-menu>
-        <a href="/app" rel="home">Change log</a>
+        <a href="/app" rel="home">Home</a>
+        <a href="/app/log">Change log</a>
         <a href="/app/editor">Edit prices &amp; stock</a>
-        <a href="/app/status">Sync status</a>
+        <a href="/app/settings">Settings</a>
+        <a href="/app/help">Help</a>
       </ui-nav-menu>
       <Outlet />
     </AppProvider>

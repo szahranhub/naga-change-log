@@ -237,6 +237,8 @@ export default function Editor() {
       >
         {edits.length ? `Save ${edits.length} change${edits.length === 1 ? "" : "s"}` : "Save"}
       </s-button>
+      {edits.length > 0 && <s-button slot="secondary-actions" onClick={() => setDraft({})}>Discard</s-button>}
+      <s-button slot="secondary-actions" href="/app/help#editor">Help</s-button>
 
       <s-section>
         <s-stack gap="small">
@@ -306,8 +308,21 @@ export default function Editor() {
         </s-section>
       ))}
 
+      {!q && (
+        <s-section>
+          <s-stack gap="small" alignItems="center">
+            <s-heading>Find a product to edit</s-heading>
+            <s-paragraph color="subdued">Search by product name or SKU. You can change several variants and save them together.</s-paragraph>
+          </s-stack>
+        </s-section>
+      )}
       {q && !products.length && (
-        <s-section><s-paragraph color="subdued">No products match that search.</s-paragraph></s-section>
+        <s-section>
+          <s-stack gap="small" alignItems="center">
+            <s-heading>No products found</s-heading>
+            <s-paragraph color="subdued">Check the spelling, or try part of the name or SKU.</s-paragraph>
+          </s-stack>
+        </s-section>
       )}
     </s-page>
   );

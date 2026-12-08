@@ -2,12 +2,14 @@ import type { LoaderFunctionArgs } from "react-router";
 import { authenticate } from "../shopify.server";
 import { CATEGORIES, SHOP_TZ, parseFilters, queryLog } from "../lib/query.server";
 import { describeRow, formatValue } from "../lib/format";
+import { getSettings } from "../lib/settings.server";
 
 /** CSV of the log with the same filters as the page (up to 20,000 rows). */
 export async function loader({ request }: LoaderFunctionArgs) {
   const { session } = await authenticate.admin(request);
   const f = parseFilters(new URL(request.url));
-  const { rows } = await queryLog(session.shop, { ...f, page: 1 }, 20_000, 0);
+  const { hiddenActors } = await getSettings(session.shop);
+  const { rows } = await queryLog(session.shop, { ...f, page: 1, hidden: hiddenActors }, 20_000, 0);
   const fmt = new Intl.DateTimeFormat("sv-SE", {
     timeZone: SHOP_TZ, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit",
   });

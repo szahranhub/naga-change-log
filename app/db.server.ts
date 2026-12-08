@@ -15,7 +15,8 @@ export function db(): Db {
   globalThis.__db = postgres(url, {
     prepare: false, // required by Supabase's transaction pooler
     max: 3,
-    idle_timeout: 20,
+    idle_timeout: 10, // serverless functions sleep between requests: don't keep idle connections
+    max_lifetime: 60 * 5,
     connect_timeout: 15,
     // Shopify ids fit safely in a JS number
     types: {

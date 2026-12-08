@@ -2,6 +2,8 @@ import type postgres from "postgres";
 import { db } from "../db.server";
 import type { Change } from "./diff";
 import type { Actor } from "./events";
+import { getSettings } from "./settings.server";
+import { HISTORY_DAYS } from "./history";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export type Q = postgres.TransactionSql<{}>;
@@ -11,7 +13,7 @@ export const PENDING: Actor = { type: "pending", name: "Being identified…" };
 export async function ensureShop(shop: string) {
   await db()`
     insert into naga_log.shops (shop, installed_at, live_cursor, backfill_cursor)
-    values (${shop}, now(), now() - interval '10 minutes', now() - interval '365 days')
+    values (${shop}, now(), now() - interval '10 minutes', now() - make_interval(days => ${HISTORY_DAYS}))
     on conflict (shop) do nothing`;
 }
 
@@ -23,7 +25,9 @@ type Ctx = { occurredAt: Date; origin: "webhook" | "event" | "editor" | "backfil
  */
 export async function recordChanges(q: Q, shop: string, changes: Change[], ctx: Ctx): Promise<number> {
   let written = 0;
+  const { categories } = await getSettings(shop);
   for (const c of changes) {
+    if (ctx.origin !== "editor" && !categories.includes(c.category)) continue; // turned off in Settings
     let actor = ctx.actor ?? PENDING;
     let actorEmail = ctx.actorEmail ?? null;
 

@@ -25,7 +25,7 @@ admin. The log therefore shows:
 - Shopify change notifications (webhooks) arrive at `/webhooks`. Each is compared with the last known state
   in the database to record before → after values.
 - Every 5 minutes the database scheduler calls `/api/cron`, which reads Shopify's activity records
-  to work out who made recent changes, and imports up to a year of past activity on first install.
+  to work out who made recent changes, and imports the last 3 months of past activity on first install.
 - Data lives in the `naga_log` schema of the Supabase project "New Digital Management Pro", isolated from
   everything else there. The app logs in as its own role, `naga_log_app`, which can only use that schema.
 

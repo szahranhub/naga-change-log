@@ -4,6 +4,7 @@ import { bodyHash, normMoney, normTags, normText, numericId, stripHtml, type Var
 import { actorFromEvent, classifyEvent, type ShopifyEvent } from "./events";
 import { recordChanges, ensureShop } from "./store.server";
 import { upsertVariant } from "./webhooks.server";
+import { getSettings } from "./settings.server";
 
 type Admin = Awaited<ReturnType<typeof unauthenticated.admin>>["admin"];
 
@@ -276,6 +277,10 @@ async function resolvePending(shop: string): Promise<string> {
 }
 
 async function prune(shop: string) {
+  const { retentionMonths } = await getSettings(shop);
+  if (retentionMonths > 0) {
+    await db()`delete from naga_log.change_log where shop = ${shop} and occurred_at < now() - make_interval(months => ${retentionMonths})`;
+  }
   await db()`delete from naga_log.recent_order_items where shop = ${shop} and created_at < now() - interval '3 days'`;
   await db()`delete from naga_log.shopify_events where shop = ${shop} and created_at < now() - interval '3 days'`;
   await db()`delete from naga_log.pending_edits where shop = ${shop} and created_at < now() - interval '2 days'`;
