@@ -8,7 +8,7 @@ export type Person = {
 
 /** "Likely: Ann (collaborator)" -> "Ann". Guesses naming several people are kept apart under "shared". */
 function personFrom(actorName: string, type: string): string | null {
-  if (type === "staff") return actorName;
+  if (type === "staff") return actorName.replace(/ \(via [^)]+\)$/, "");
   const m = /^Likely: (.+)$/.exec(actorName);
   if (!m) return null;
   if (m[1].includes(" or ")) return null;

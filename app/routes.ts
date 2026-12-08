@@ -7,6 +7,7 @@ export default [
   route("api/cron", "routes/api.cron.tsx"),
   route("api/health", "routes/api.health.tsx"),
   route("api/panel", "routes/api.panel.tsx"),
+  route("api/attribute", "routes/api.attribute.tsx"),
   route("app", "routes/app.tsx", [
     index("routes/app._index.tsx"),
     route("log", "routes/app.log.tsx"),
