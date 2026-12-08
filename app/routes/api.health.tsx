@@ -7,7 +7,10 @@ export async function loader() {
     return Response.json({ app: "ok", database: "ok" });
   } catch (err) {
     const e = err as Error & { code?: string };
-    return Response.json({ app: "ok", database: "error", code: e.code ?? null, detail: scrub(e.message ?? ""), url: describeUrl() }, { status: 503 });
+    return Response.json(
+      { app: "ok", database: "error", code: e.code ?? null, detail: scrub(e.message ?? ""), url: describeUrl(), poolerHosts: await probeHosts() },
+      { status: 503 },
+    );
   }
 }
 
@@ -44,4 +47,34 @@ function describeUrl() {
   } catch {
     return { parse: "not a valid URL", hasSpacesOrQuotes: /\s|["']/.test(raw), startsWith: raw.slice(0, 13) };
   }
+}
+
+/** When the server name is wrong, try the region's two pooler names with the same login and say which one works. */
+async function probeHosts() {
+  const raw = process.env.DATABASE_URL;
+  if (!raw) return null;
+  let u: URL;
+  try {
+    u = new URL(raw.trim());
+  } catch {
+    return null;
+  }
+  if (/^aws-\d+-[a-z0-9-]+\.pooler\.supabase\.com$/.test(u.hostname)) return null;
+  const { default: postgres } = await import("postgres");
+  const results: Record<string, string> = {};
+  for (const host of ["aws-0-eu-west-1.pooler.supabase.com", "aws-1-eu-west-1.pooler.supabase.com"]) {
+    const sql = postgres({
+      host, port: 6543, database: "postgres", username: decodeURIComponent(u.username),
+      password: decodeURIComponent(u.password), prepare: false, max: 1, connect_timeout: 8,
+    });
+    try {
+      await sql`select 1`;
+      results[host] = "works";
+    } catch (err) {
+      results[host] = scrub((err as Error).message ?? "failed");
+    } finally {
+      await sql.end({ timeout: 1 }).catch(() => {});
+    }
+  }
+  return results;
 }
