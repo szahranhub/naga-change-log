@@ -3,7 +3,6 @@ import { unauthenticated, registerWebhooks } from "../shopify.server";
 import { bodyHash, normMoney, normTags, normText, numericId, stripHtml, type VariantSnap } from "./diff";
 import { actorFromEvent, classifyEvent, type ShopifyEvent } from "./events";
 import { recordChanges, ensureShop } from "./store.server";
-import { upsertVariant } from "./webhooks.server";
 import { getSettings } from "./settings.server";
 
 type Admin = Awaited<ReturnType<typeof unauthenticated.admin>>["admin"];
@@ -32,6 +31,9 @@ export async function syncShop(shop: string, budgetMs = 45_000): Promise<SyncRes
   const left = () => budgetMs - (Date.now() - started);
   const notes: string[] = [];
   await ensureShop(shop);
+  // A function stopped mid-query can leave a connection stuck; clear any of ours older than 2 minutes.
+  await db()`select pg_terminate_backend(pid) from pg_stat_activity
+             where usename = current_user and pid <> pg_backend_pid() and state = 'active' and now() - xact_start > interval '2 minutes'`.catch(() => {});
   const { admin, session } = await unauthenticated.admin(shop);
 
   const [state] = await db()`select * from naga_log.shops where shop = ${shop}`;
@@ -43,9 +45,9 @@ export async function syncShop(shop: string, budgetMs = 45_000): Promise<SyncRes
 
   try {
     if (!state.snapshot_done) notes.push(await seedSnapshots(shop, admin, () => left() > 20_000));
-    notes.push(await syncLiveEvents(shop, admin, () => left() > 15_000));
+    notes.push(await syncLiveEvents(shop, admin, () => left() > 20_000));
     notes.push(await resolvePending(shop));
-    if (!state.backfill_done && left() > 15_000) notes.push(await backfill(shop, admin, () => left() > 8_000));
+    if (!state.backfill_done && left() > 15_000) notes.push(await backfill(shop, admin, () => left() > 12_000));
     await prune(shop);
   } catch (err) {
     notes.push(`stopped early: ${(err as Error).message}`);
@@ -91,7 +93,9 @@ async function seedSnapshots(shop: string, admin: Admin, more: () => boolean): P
           inventoryItem { id unitCost { amount }
             inventoryLevels(first: 5) { nodes { location { id } quantities(names: ["available"]) { name quantity } } } } }
         pageInfo { hasNextPage endCursor } } }`, { after: state.variants_cursor });
-    await db().begin(async (q) => {
+    {
+      const variantRows: VariantSnap[] = [];
+      const levelRows: Array<{ shop: string; inventory_item_id: number | null; location_id: number | null; available: number | null }> = [];
       for (const n of data.productVariants.nodes) {
         const v: VariantSnap = {
           variant_id: numericId(n.id)!, product_id: numericId(n.product.id)!, product_title: n.product.title,
@@ -99,16 +103,20 @@ async function seedSnapshots(shop: string, admin: Admin, more: () => boolean): P
           price: normMoney(n.price), compare_at_price: normMoney(n.compareAtPrice, true),
           cost: normMoney(n.inventoryItem?.unitCost?.amount), inventory_item_id: numericId(n.inventoryItem?.id),
         };
-        await upsertVariant(q, shop, v, true);
+        variantRows.push(v);
         for (const lvl of n.inventoryItem?.inventoryLevels.nodes ?? []) {
           const qty = lvl.quantities.find((x) => x.name === "available")?.quantity ?? null;
-          await q`
-            insert into naga_log.inventory_snapshots (shop, inventory_item_id, location_id, available)
-            values (${shop}, ${v.inventory_item_id}, ${numericId(lvl.location.id)}, ${qty})
-            on conflict do nothing`;
+          levelRows.push({ shop, inventory_item_id: v.inventory_item_id, location_id: numericId(lvl.location.id), available: qty });
         }
       }
-    });
+      const sql = db();
+      if (variantRows.length) {
+        await sql`insert into naga_log.variant_snapshots ${sql(variantRows.map((v) => ({ shop, ...v })) as never)} on conflict (shop, variant_id) do nothing`;
+      }
+      if (levelRows.length) {
+        await sql`insert into naga_log.inventory_snapshots ${sql(levelRows as never)} on conflict do nothing`;
+      }
+    }
     variants += data.productVariants.nodes.length;
     const cursor = data.productVariants.pageInfo.hasNextPage ? data.productVariants.pageInfo.endCursor : "done";
     await db()`update naga_log.shops set variants_cursor = ${cursor} where shop = ${shop}`;
@@ -130,19 +138,20 @@ async function seedSnapshots(shop: string, admin: Admin, more: () => boolean): P
       products(first: 100, after: $after) {
         nodes { id title handle vendor productType tags descriptionHtml mediaCount { count } }
         pageInfo { hasNextPage endCursor } } }`, { after: state.products_cursor });
-    await db().begin(async (q) => {
-      for (const n of data.products.nodes) {
-        const id = numericId(n.id)!;
-        await q`
-          insert into naga_log.product_snapshots
-            (shop, product_id, title, handle, vendor, product_type, tags, body_hash, image_count, variant_ids, seeded)
-          values (${shop}, ${id}, ${n.title}, ${normText(n.handle)}, ${normText(n.vendor)}, ${normText(n.productType)},
-                  ${normTags(n.tags)}, ${bodyHash(n.descriptionHtml)}, ${n.mediaCount?.count ?? null},
-                  coalesce((select array_agg(variant_id) from naga_log.variant_snapshots where shop = ${shop} and product_id = ${id}), '{}'),
-                  true)
-          on conflict (shop, product_id) do nothing`;
-      }
-    });
+    if (data.products.nodes.length) {
+      const sql = db();
+      const rows = data.products.nodes.map((n) => ({
+        shop, product_id: numericId(n.id)!, title: n.title, handle: normText(n.handle), vendor: normText(n.vendor),
+        product_type: normText(n.productType), tags: normTags(n.tags), body_hash: bodyHash(n.descriptionHtml),
+        image_count: n.mediaCount?.count ?? null, seeded: true,
+      }));
+      await sql`insert into naga_log.product_snapshots ${sql(rows as never)} on conflict (shop, product_id) do nothing`;
+      // Fill each product's variant list from the variants recorded in the first step.
+      await sql`
+        update naga_log.product_snapshots p set variant_ids = coalesce(
+          (select array_agg(v.variant_id) from naga_log.variant_snapshots v where v.shop = p.shop and v.product_id = p.product_id), '{}')
+        where p.shop = ${shop} and p.seeded and p.product_id = any(${rows.map((r) => r.product_id)})`;
+    }
     products += data.products.nodes.length;
     const cursor = data.products.pageInfo.hasNextPage ? data.products.pageInfo.endCursor : "done";
     await db()`update naga_log.shops set products_cursor = ${cursor} where shop = ${shop}`;
@@ -166,8 +175,36 @@ async function fetchEvents(admin: Admin, query: string, after: string | null) {
       nodes { ${EVENT_FIELDS} } pageInfo { hasNextPage endCursor } } }`, { q: query, after });
 }
 
+/** One multi-row insert per page instead of a round trip per record. */
+async function insertEventChanges(
+  shop: string,
+  items: Array<{ c: NonNullable<ReturnType<typeof classifyEvent>>; created: Date; id: number }>,
+  origin: "event" | "backfill",
+): Promise<number> {
+  if (!items.length) return 0;
+  const { categories } = await getSettings(shop);
+  const rows = items
+    .filter(({ c }) => categories.includes(c.category))
+    .map(({ c, created, id }) => ({
+      shop, occurred_at: created, category: c.category, action: c.action, resource_type: c.resourceType,
+      resource_id: c.resourceId, product_id: c.productId ?? null, resource_title: c.resourceTitle ?? null,
+      variant_title: c.variantTitle ?? null, sku: c.sku ?? null, field: c.field ?? null,
+      old_value: c.oldValue ?? null, new_value: c.newValue ?? null, delta: c.delta ?? null, location: c.location ?? null,
+      actor_type: c.actor.type, actor_name: c.actor.name, actor_email: null, origin, event_id: id,
+      details: c.details ? JSON.stringify(c.details) : null,
+    }));
+  if (!rows.length) return 0;
+  const sql = db();
+  const inserted = await sql`
+    insert into naga_log.change_log ${sql(rows as never)}
+    on conflict (shop, event_id) where event_id is not null do nothing
+    returning id`;
+  return inserted.length;
+}
+
 async function syncLiveEvents(shop: string, admin: Admin, more: () => boolean): Promise<string> {
-  const [state] = await db()`select live_cursor from naga_log.shops where shop = ${shop}`;
+  const sql = db();
+  const [state] = await sql`select live_cursor from naga_log.shops where shop = ${shop}`;
   const since: Date = state.live_cursor ?? new Date(Date.now() - 10 * 60_000);
   const q = `created_at:>='${since.toISOString()}' AND ${NOISE_FILTER}`;
   let after: string | null = null;
@@ -176,53 +213,58 @@ async function syncLiveEvents(shop: string, admin: Admin, more: () => boolean): 
   let cursor = since;
   do {
     const page = await fetchEvents(admin, q, after);
-    for (const e of page.events.nodes) {
-      seen++;
-      const id = numericId(e.id)!;
-      const created = new Date(e.createdAt);
-      await db()`
-        insert into naga_log.shopify_events
-          (shop, event_id, created_at, action, subject_type, subject_id, app_title, attribute_to_user, attribute_to_app, message)
-        values (${shop}, ${id}, ${created}, ${e.action}, ${e.subjectType ?? null}, ${numericId(e.subjectId)},
-                ${e.appTitle}, ${e.attributeToUser}, ${e.attributeToApp}, ${stripHtml(e.message).slice(0, 500)})
-        on conflict do nothing`;
-      const c = classifyEvent(e, "live");
-      if (c) logged += await db().begin((tx) => recordChanges(tx, shop, [c], { occurredAt: created, origin: "event", actor: c.actor, eventId: id }));
-      if (created > cursor) cursor = created;
+    const nodes = page.events.nodes;
+    seen += nodes.length;
+    if (nodes.length) {
+      const events = nodes.map((e) => ({
+        shop, event_id: numericId(e.id)!, created_at: new Date(e.createdAt), action: e.action,
+        subject_type: e.subjectType ?? null, subject_id: numericId(e.subjectId), app_title: e.appTitle,
+        attribute_to_user: e.attributeToUser, attribute_to_app: e.attributeToApp, message: stripHtml(e.message).slice(0, 500),
+      }));
+      await sql`insert into naga_log.shopify_events ${sql(events as never)} on conflict do nothing`;
+      const items = nodes
+        .map((e) => ({ c: classifyEvent(e, "live"), created: new Date(e.createdAt), id: numericId(e.id)! }))
+        .filter((x): x is { c: NonNullable<typeof x.c>; created: Date; id: number } => x.c !== null);
+      logged += await insertEventChanges(shop, items, "event");
+      for (const e of nodes) {
+        const created = new Date(e.createdAt);
+        if (created > cursor) cursor = created;
+      }
     }
     after = page.events.pageInfo.hasNextPage ? page.events.pageInfo.endCursor : null;
-    await db()`update naga_log.shops set live_cursor = ${cursor} where shop = ${shop}`;
+    await sql`update naga_log.shops set live_cursor = ${cursor} where shop = ${shop}`;
   } while (after && more());
   // Nothing new: still mark the window as checked (a little behind now, for records Shopify writes late).
   if (!after) {
     const checked = new Date(Math.max(cursor.getTime(), Date.now() - 2 * 60_000));
-    await db()`update naga_log.shops set live_cursor = ${checked} where shop = ${shop}`;
+    await sql`update naga_log.shops set live_cursor = ${checked} where shop = ${shop}`;
   }
   return `activity: ${seen} records checked, ${logged} logged`;
 }
 
 async function backfill(shop: string, admin: Admin, more: () => boolean): Promise<string> {
-  const [state] = await db()`select backfill_cursor, installed_at from naga_log.shops where shop = ${shop}`;
+  const sql = db();
+  const [state] = await sql`select backfill_cursor, installed_at from naga_log.shops where shop = ${shop}`;
   let cursor: Date = state.backfill_cursor;
   const until: Date = state.installed_at;
   const q = `created_at:>='${cursor.toISOString()}' AND created_at:<'${until.toISOString()}' AND ${NOISE_FILTER}`;
   let after: string | null = null;
-  let logged = 0;
   let done = false;
   while (more()) {
     const page = await fetchEvents(admin, q, after);
+    const items = page.events.nodes
+      .map((e) => ({ c: classifyEvent(e, "backfill"), created: new Date(e.createdAt), id: numericId(e.id)! }))
+      .filter((x): x is { c: NonNullable<typeof x.c>; created: Date; id: number } => x.c !== null);
+    const logged = await insertEventChanges(shop, items, "backfill");
     for (const e of page.events.nodes) {
-      const c = classifyEvent(e, "backfill");
       const created = new Date(e.createdAt);
-      if (c) logged += await db().begin((tx) => recordChanges(tx, shop, [c], { occurredAt: created, origin: "backfill", actor: c.actor, eventId: numericId(e.id) }));
       if (created > cursor) cursor = created;
     }
-    await db()`update naga_log.shops set backfill_cursor = ${cursor}, backfill_count = backfill_count + ${logged} where shop = ${shop}`;
-    logged = 0;
+    await sql`update naga_log.shops set backfill_cursor = ${cursor}, backfill_count = backfill_count + ${logged} where shop = ${shop}`;
     if (!page.events.pageInfo.hasNextPage) { done = true; break; }
     after = page.events.pageInfo.endCursor;
   }
-  if (done) await db()`update naga_log.shops set backfill_done = true where shop = ${shop}`;
+  if (done) await sql`update naga_log.shops set backfill_done = true where shop = ${shop}`;
   return done ? "history import finished" : `history imported up to ${cursor.toISOString().slice(0, 10)}`;
 }
 

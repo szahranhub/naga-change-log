@@ -10,7 +10,7 @@ export async function action({ request }: ActionFunctionArgs) {
   const { session } = await authenticate.admin(request);
   let error: string | null = null;
   try {
-    await syncShop(session.shop, 40_000);
+    await syncShop(session.shop, 35_000);
   } catch (err) {
     error = (err as Error).message;
   }
