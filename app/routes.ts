@@ -6,6 +6,7 @@ export default [
   route("webhooks", "routes/webhooks.tsx"),
   route("api/cron", "routes/api.cron.tsx"),
   route("api/health", "routes/api.health.tsx"),
+  route("api/panel", "routes/api.panel.tsx"),
   route("app", "routes/app.tsx", [
     index("routes/app._index.tsx"),
     route("log", "routes/app.log.tsx"),

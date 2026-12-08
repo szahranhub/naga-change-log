@@ -1,0 +1,64 @@
+import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
+import { authenticate } from "../shopify.server";
+import { db } from "../db.server";
+import { SHOP_TZ } from "../lib/query.server";
+import { CATEGORIES } from "../lib/categories";
+import { describeRow, formatValue } from "../lib/format";
+import { currentViewers, recordPresence } from "../lib/presence.server";
+
+/**
+ * Used by the card on the product page in Shopify admin. Each call records that the signed-in person has the
+ * product open, and returns the product's latest changes and who else has it open.
+ */
+async function handle(request: Request) {
+  const { session, cors } = await authenticate.admin(request);
+  const url = new URL(request.url);
+  let productId = Number(url.searchParams.get("productId"));
+  if (!productId && request.method === "POST") {
+    const body = (await request.json().catch(() => ({}))) as { productId?: string | number };
+    productId = Number(String(body.productId ?? "").replace(/\D/g, ""));
+  }
+  if (!productId) return cors(Response.json({ error: "productId missing" }, { status: 400 }));
+
+  const user = session.onlineAccessInfo?.associated_user;
+  const me = user
+    ? {
+        userId: Number(user.id),
+        name: `${user.first_name ?? ""} ${user.last_name ?? ""}`.trim() || user.email || `Staff ${user.id}`,
+        email: user.email ?? null,
+        role: (user.account_owner ? "owner" : user.collaborator ? "collaborator" : "staff") as "owner" | "collaborator" | "staff",
+      }
+    : null;
+  if (me) await recordPresence(session.shop, productId, me);
+
+  const [rows, viewers] = await Promise.all([
+    db()`
+      select id, occurred_at, category, action, resource_type, resource_title, variant_title, sku, field, old_value, new_value,
+             location, details, actor_name, actor_type
+      from naga_log.change_log
+      where shop = ${session.shop} and product_id = ${productId}
+      order by occurred_at desc, id desc limit 5`,
+    currentViewers(session.shop, productId),
+  ]);
+  const fmt = new Intl.DateTimeFormat("en-GB", { timeZone: SHOP_TZ, day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
+  return cors(Response.json({
+    me: me ? { name: me.name, role: me.role } : null,
+    viewers: viewers.filter((v) => !me || v.userId !== me.userId).map((v) => ({ name: v.name, role: v.role })),
+    changes: rows.map((r) => {
+      const d = describeRow(r as never);
+      const before = formatValue(r.category, r.old_value);
+      const after = formatValue(r.category, r.new_value);
+      return {
+        id: Number(r.id),
+        when: fmt.format(new Date(r.occurred_at)),
+        what: [CATEGORIES[r.category] === d.what ? null : d.what, r.variant_title].filter(Boolean).join(" · ") || CATEGORIES[r.category],
+        values: before || after ? `${before ?? "—"} → ${after ?? "—"}` : null,
+        who: r.actor_name as string,
+      };
+    }),
+    logUrl: `/app/log?q=${encodeURIComponent((rows[0]?.resource_title as string | undefined) ?? "")}`,
+  }));
+}
+
+export const loader = ({ request }: LoaderFunctionArgs) => handle(request);
+export const action = ({ request }: ActionFunctionArgs) => handle(request);

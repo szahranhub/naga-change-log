@@ -6,6 +6,7 @@ import { actorTone, describeRow, formatValue } from "../lib/format";
 
 const WHO_EXPLAINED: Record<string, string> = {
   staff: "Made in this app's Edit prices & stock page by the named staff member.",
+  likely: "Shopify doesn't name who made this. This person had the product open in Shopify admin when it changed (seen by the Naga Change Log card on the product page), so they most likely made it.",
   staff_admin: "Shopify reports a staff member made this in the admin. On the store's plan, Shopify doesn't tell apps which one.",
   app: "Made by this app or integration.",
   order: "Stock moved because of this order or refund.",

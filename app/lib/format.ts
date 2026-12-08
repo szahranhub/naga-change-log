@@ -36,6 +36,7 @@ export function actorTone(type: string): "success" | "info" | "warning" | "neutr
   switch (type) {
     case "staff": return "success";
     case "staff_admin": return "info";
+    case "likely": return "info";
     case "app": return "warning";
     case "order":
     case "customer": return "neutral";

@@ -5,6 +5,7 @@ import { actorFromEvent, classifyEvent, type ShopifyEvent } from "./events";
 import { recordChanges, ensureShop } from "./store.server";
 import { fetchCollectionProducts } from "./webhooks.server";
 import { getSettings } from "./settings.server";
+import { likelyActor, prunePresence } from "./presence.server";
 
 type Admin = Awaited<ReturnType<typeof unauthenticated.admin>>["admin"];
 
@@ -263,6 +264,13 @@ async function insertEventChanges(
 ): Promise<number> {
   if (!items.length) return 0;
   const { categories } = await getSettings(shop);
+  // Shopify says "a staff member" for these: name whoever had the product open, if anyone.
+  for (const it of items) {
+    if (it.c.actor.type === "staff_admin" && it.c.productId && origin === "event") {
+      const likely = await likelyActor(db(), shop, it.c.productId, it.created);
+      if (likely) it.c = { ...it.c, actor: { type: likely.type, name: likely.name } };
+    }
+  }
   const rows = items
     .filter(({ c }) => categories.includes(c.category))
     .map(({ c, created, id }) => ({
@@ -387,6 +395,12 @@ async function resolvePending(shop: string): Promise<string> {
       }
     }
 
+    // A staff member (or nothing) reported: name whoever had the product open, if anyone.
+    if (!actor || actor.type === "staff_admin") {
+      const likely = await likelyActor(db(), shop, r.product_id, new Date(r.occurred_at));
+      if (likely) actor = { type: likely.type, name: likely.name };
+    }
+
     if (!actor && Date.now() - new Date(r.occurred_at).getTime() > 15 * 60_000) {
       actor = { type: "unknown", name: "Staff or app (not reported by Shopify)" };
     }
@@ -399,6 +413,7 @@ async function resolvePending(shop: string): Promise<string> {
 }
 
 async function prune(shop: string) {
+  await prunePresence(shop);
   const { retentionMonths } = await getSettings(shop);
   if (retentionMonths > 0) {
     await db()`delete from naga_log.change_log where shop = ${shop} and occurred_at < now() - make_interval(months => ${retentionMonths})`;

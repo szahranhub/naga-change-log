@@ -4,6 +4,7 @@ import type { Change } from "./diff";
 import type { Actor } from "./events";
 import { getSettings } from "./settings.server";
 import { HISTORY_DAYS } from "./history";
+import { likelyActor } from "./presence.server";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export type Q = postgres.TransactionSql<{}>;
@@ -47,6 +48,16 @@ export async function recordChanges(q: Q, shop: string, changes: Change[], ctx: 
         await q`update naga_log.pending_edits set status = 'consumed' where id = ${intent.id}`;
         actor = { type: "staff", name: intent.actor_name };
         actorEmail = intent.actor_email;
+      }
+    }
+
+    // Not attributed yet: if someone had this product open in the admin, name them as the likely person.
+    // Stock decreases wait for the order check first (an order is the more likely cause).
+    if (actor.type === "pending" && ctx.origin === "webhook" && !(c.category === "inventory" && (c.delta ?? 0) < 0)) {
+      const likely = await likelyActor(q, shop, c.productId, ctx.occurredAt);
+      if (likely) {
+        actor = { type: likely.type, name: likely.name };
+        actorEmail = likely.email;
       }
     }
 

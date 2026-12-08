@@ -11,7 +11,7 @@ export function reasonSql() {
   return sql`(case
     when actor_type = 'order' and actor_name like 'Order %' then 'sale'
     when actor_type = 'order' then 'return'
-    when actor_type in ('staff', 'staff_admin') then 'correction'
+    when actor_type in ('staff', 'staff_admin', 'likely') then 'correction'
     when actor_type = 'app' then 'app'
     when actor_type = 'pending' then 'pending'
     else 'unexplained' end)`;
