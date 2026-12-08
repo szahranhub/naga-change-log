@@ -10,6 +10,8 @@ export type ShopSettings = {
   retentionMonths: number;
   /** Shown on the Help page as the person to contact. */
   supportEmail: string;
+  /** Flag stock drops with no order, staff or app behind them when at least this many units. */
+  unexplainedMinUnits: number;
 };
 
 export const DEFAULT_SETTINGS: ShopSettings = {
@@ -17,6 +19,7 @@ export const DEFAULT_SETTINGS: ShopSettings = {
   hiddenActors: [],
   retentionMonths: 12,
   supportEmail: "",
+  unexplainedMinUnits: 1,
 };
 
 const cache = new Map<string, { at: number; value: ShopSettings }>();
@@ -31,6 +34,7 @@ export async function getSettings(shop: string, fresh = false): Promise<ShopSett
     hiddenActors: Array.isArray(stored.hiddenActors) ? stored.hiddenActors.map(String) : [],
     retentionMonths: [0, 3, 6, 12, 24].includes(Number(stored.retentionMonths)) ? Number(stored.retentionMonths) : 12,
     supportEmail: typeof stored.supportEmail === "string" ? stored.supportEmail : "",
+    unexplainedMinUnits: Math.max(1, Math.min(1000, Math.round(Number(stored.unexplainedMinUnits)) || 1)),
   };
   cache.set(shop, { at: Date.now(), value });
   return value;

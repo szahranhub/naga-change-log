@@ -305,6 +305,9 @@ export default function Editor() {
               ))}
             </s-table-body>
           </s-table>
+          <s-box padding="small">
+            <s-link href={`/app/prices/${p.id.split("/").pop()}`}>Price history</s-link>
+          </s-box>
         </s-section>
       ))}
 

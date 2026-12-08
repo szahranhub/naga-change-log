@@ -6,15 +6,17 @@ import { homeStats, importState } from "../lib/stats.server";
 import { getSettings } from "../lib/settings.server";
 import { actorTone, describeRow, formatValue } from "../lib/format";
 import { ImportPanel } from "../components/ImportPanel";
+import { daysAgo, movements, todayInShop } from "../lib/inventory.server";
 
 export async function loader({ request }: LoaderFunctionArgs) {
   const { session, admin } = await authenticate.admin(request);
   const shop = session.shop;
   const settings = await getSettings(shop);
-  const [stats, state, recent] = await Promise.all([
+  const [stats, state, recent, drops] = await Promise.all([
     homeStats(shop, settings.hiddenActors),
     importState(shop),
     queryLog(shop, { ...parseFilters(new URL("http://x/")), hidden: settings.hiddenActors }, 8, 0),
+    movements(shop, { from: daysAgo(6), to: todayInShop(), reason: "unexplained_drop", minUnits: settings.unexplainedMinUnits, limit: 999 }),
   ]);
   let totalVariants: number | null = null;
   if (state && !state.snapshotDone) {
@@ -26,6 +28,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
   const fmt = new Intl.DateTimeFormat("en-GB", { timeZone: SHOP_TZ, day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
   return {
     firstName: user?.first_name ?? null,
+    drops: { count: drops.rows.length, units: drops.rows.reduce((n, r) => n - Number(r.delta ?? 0), 0) },
     stats,
     state,
     totalVariants,
@@ -39,7 +42,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
 }
 
 export default function Home() {
-  const { firstName, stats, state, totalVariants, recent } = useLoaderData<typeof loader>();
+  const { firstName, stats, state, totalVariants, recent, drops } = useLoaderData<typeof loader>();
   const t = stats.totals;
   const max = Math.max(1, ...stats.daily.map((d) => d.n));
 
@@ -63,6 +66,12 @@ export default function Home() {
           value={t.stock_week.toLocaleString("en")}
           note={t.stock_week ? `Net ${t.stock_net_week > 0 ? "+" : ""}${t.stock_net_week.toLocaleString("en")} units` : undefined}
           href="/app/log?cat=inventory"
+        />
+        <Stat
+          label="Unexplained stock drops (7 days)"
+          value={drops.count.toLocaleString("en")}
+          note={drops.count ? `${drops.units.toLocaleString("en")} units` : "None"}
+          href="/app/inventory/alerts"
         />
         <Stat label="Status & visibility (7 days)" value={t.status_week.toLocaleString("en")} href="/app/log?cat=status" />
       </s-grid>

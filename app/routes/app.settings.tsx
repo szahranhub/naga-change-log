@@ -44,6 +44,7 @@ export async function action({ request }: ActionFunctionArgs) {
     hiddenActors: (body.hiddenActors ?? []).map(String).slice(0, 100),
     retentionMonths: [0, 3, 6, 12, 24].includes(Number(body.retentionMonths)) ? Number(body.retentionMonths) : 12,
     supportEmail: email,
+    unexplainedMinUnits: Math.max(1, Math.min(1000, Math.round(Number(body.unexplainedMinUnits)) || 1)),
   };
   if (!next.categories.length) return { ok: false, error: "Keep at least one type of change switched on." };
   await saveSettings(session.shop, next);
@@ -150,6 +151,19 @@ export default function Settings() {
             </s-grid>
           )}
         </s-stack>
+      </s-section>
+
+      <s-section heading="Stock alerts">
+        <s-number-field
+          label="Flag unexplained stock drops of at least"
+          suffix="units"
+          min={1}
+          max={1000}
+          step={1}
+          details="A drop is unexplained when no order, staff member or app is behind it. These appear under Inventory → Alerts and on Home."
+          value={String(draft.unexplainedMinUnits)}
+          onInput={(e) => setDraft({ ...draft, unexplainedMinUnits: Number(e.currentTarget.value) || 1 })}
+        />
       </s-section>
 
       <s-section heading="History">

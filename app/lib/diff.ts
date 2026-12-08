@@ -35,6 +35,8 @@ export type ProductSnap = {
   image_count: number | null;
   variant_ids: number[];
   seeded: boolean;
+  /** Options, theme template, SEO fields and metafields, keyed by display name. Null until first seen. */
+  extra?: Record<string, string | null> | null;
 };
 
 export type VariantSnap = {
@@ -59,6 +61,9 @@ export type ProductPayload = {
   body_html?: string | null;
   images?: unknown[];
   media?: unknown[];
+  options?: Array<{ name?: string; values?: string[] }>;
+  template_suffix?: string | null;
+  metafields?: Array<{ namespace?: string; key?: string; value?: unknown }>;
   variants?: Array<{
     id: number;
     title?: string;
@@ -113,6 +118,7 @@ export function diffProductUpdate(
     image_count: imageCount,
     variant_ids: (p.variants ?? []).map((v) => v.id),
     seeded: false,
+    extra: productExtra(p, prev?.extra ?? null),
   };
   const changes: Change[] = [];
   const base = { resourceType: "product", resourceId: p.id, productId: p.id, resourceTitle: title };
@@ -130,6 +136,22 @@ export function diffProductUpdate(
       const b = (next[key] as string | null) ?? null;
       if ((a ?? "") !== (b ?? "")) {
         changes.push({ ...base, category: "product", action: "updated", field: label, oldValue: a, newValue: b });
+      }
+    }
+    // Options, theme template, SEO and metafields: compared once a previous notification recorded them.
+    if (prev.extra && next.extra) {
+      const mfComparable = prev.extra["__mf_seen"] === "1" && p.metafields !== undefined;
+      const keys = new Set([...Object.keys(prev.extra), ...Object.keys(next.extra)]);
+      for (const k of keys) {
+        if (k.startsWith("__")) continue;
+        if (k.startsWith("SEO ") || k.startsWith("Metafield ")) {
+          if (!mfComparable) continue;
+        }
+        const a = prev.extra[k] ?? null;
+        const b = next.extra[k] ?? null;
+        if ((a ?? "") !== (b ?? "")) {
+          changes.push({ ...base, category: "product", action: "updated", field: k, oldValue: a, newValue: b });
+        }
       }
     }
     // A seeded baseline came from a different API, so formatting can differ: only compare these after the first webhook.
@@ -253,4 +275,29 @@ export function stripHtml(s: string | null | undefined): string {
     .replace(/&#39;/g, "'")
     .replace(/\s+/g, " ")
     .trim();
+}
+
+const MF_NAMES: Record<string, string> = { "global.title_tag": "SEO title", "global.description_tag": "SEO description" };
+
+/** Product fields beyond the basics, as display name -> value. Metafields Shopify didn't include are carried over. */
+export function productExtra(p: ProductPayload, prev: Record<string, string | null> | null): Record<string, string | null> {
+  const out: Record<string, string | null> = {};
+  if (Array.isArray(p.options)) {
+    out["Options"] = p.options
+      .filter((o) => o?.name && o.name !== "Title")
+      .map((o) => `${o.name}: ${(o.values ?? []).join(", ")}`)
+      .join(" | ") || null;
+  } else if (prev && "Options" in prev) out["Options"] = prev["Options"];
+  out["Theme template"] = p.template_suffix || null;
+  if (Array.isArray(p.metafields)) {
+    out["__mf_seen"] = "1";
+    for (const m of p.metafields) {
+      if (!m?.namespace || !m.key) continue;
+      const name = MF_NAMES[`${m.namespace}.${m.key}`] ?? `Metafield ${m.namespace}.${m.key}`;
+      out[name] = m.value === null || m.value === undefined ? null : String(m.value).slice(0, 500);
+    }
+  } else if (prev) {
+    for (const [k, v] of Object.entries(prev)) if (k === "__mf_seen" || k.startsWith("SEO ") || k.startsWith("Metafield ")) out[k] = v;
+  }
+  return out;
 }

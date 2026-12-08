@@ -3,6 +3,7 @@ import { unauthenticated, WEBHOOK_TOPICS } from "../shopify.server";
 import { bodyHash, normMoney, normTags, normText, numericId, stripHtml, type VariantSnap } from "./diff";
 import { actorFromEvent, classifyEvent, type ShopifyEvent } from "./events";
 import { recordChanges, ensureShop } from "./store.server";
+import { fetchCollectionProducts } from "./webhooks.server";
 import { getSettings } from "./settings.server";
 
 type Admin = Awaited<ReturnType<typeof unauthenticated.admin>>["admin"];
@@ -55,6 +56,9 @@ export async function syncShop(shop: string, budgetMs = 45_000, adminOverride?: 
       }
     };
     if (!state.snapshot_done) await step("catalogue", () => seedSnapshots(shop, admin, () => left() > 20_000));
+    if (state.snapshot_done && state.collections_cursor !== "done") {
+      await step("collections", () => seedCollections(shop, admin, () => left() > 22_000));
+    }
     await step("activity", () => syncLiveEvents(shop, admin, () => left() > 20_000));
     await step("attribution", () => resolvePending(shop));
     if (!state.backfill_done && left() > 15_000) await step("history", () => backfill(shop, admin, () => left() > 12_000));
@@ -71,20 +75,33 @@ export async function syncShop(shop: string, budgetMs = 45_000, adminOverride?: 
 
 // ---------- change notifications ----------
 
+/** Topics whose notifications should include SEO fields (namespace "global") and custom metafields. */
+const WITH_METAFIELDS = new Set(["PRODUCTS_CREATE", "PRODUCTS_UPDATE", "COLLECTIONS_CREATE", "COLLECTIONS_UPDATE"]);
+const NAMESPACES = ["global", "custom"];
+
 /** Subscribe to each change notification separately, and report any Shopify refuses instead of stopping. */
 async function ensureWebhooks(shop: string, admin: Admin): Promise<string> {
   const uri = `${(process.env.SHOPIFY_APP_URL ?? "").replace(/\/$/, "")}/webhooks`;
-  const existing = await gql<{ webhookSubscriptions: { nodes: Array<{ topic: string; uri: string | null }> } }>(
-    admin, `{ webhookSubscriptions(first: 100) { nodes { topic uri } } }`);
-  const have = new Set(existing.webhookSubscriptions.nodes.filter((n) => n.uri === uri).map((n) => n.topic));
+  const existing = await gql<{ webhookSubscriptions: { nodes: Array<{ id: string; topic: string; uri: string | null; metafieldNamespaces: string[] }> } }>(
+    admin, `{ webhookSubscriptions(first: 100) { nodes { id topic uri metafieldNamespaces } } }`);
+  const mine = new Map(existing.webhookSubscriptions.nodes.filter((n) => n.uri === uri).map((n) => [n.topic, n]));
   const refused: string[] = [];
   for (const topic of WEBHOOK_TOPICS) {
-    if (have.has(topic)) continue;
+    const want = WITH_METAFIELDS.has(topic) ? NAMESPACES : [];
+    const sub = mine.get(topic);
     try {
+      if (sub) {
+        if (want.length && want.some((ns) => !sub.metafieldNamespaces.includes(ns))) {
+          await gql(admin, `mutation($id: ID!, $ns: [String!]) {
+            webhookSubscriptionUpdate(id: $id, webhookSubscription: { metafieldNamespaces: $ns }) { userErrors { message } } }`,
+            { id: sub.id, ns: want });
+        }
+        continue;
+      }
       const res = await gql<{ webhookSubscriptionCreate: { userErrors: Array<{ message: string }> } }>(admin, `
-        mutation($topic: WebhookSubscriptionTopic!, $uri: String!) {
-          webhookSubscriptionCreate(topic: $topic, webhookSubscription: { uri: $uri }) { userErrors { message } } }`,
-        { topic, uri });
+        mutation($topic: WebhookSubscriptionTopic!, $uri: String!, $ns: [String!]) {
+          webhookSubscriptionCreate(topic: $topic, webhookSubscription: { uri: $uri, metafieldNamespaces: $ns }) { userErrors { message } } }`,
+        { topic, uri, ns: want.length ? want : null });
       if (res.webhookSubscriptionCreate.userErrors.length) refused.push(topic);
     } catch {
       refused.push(topic);
@@ -92,6 +109,32 @@ async function ensureWebhooks(shop: string, admin: Admin): Promise<string> {
   }
   await db()`update naga_log.shops set webhooks_registered_at = now(), webhooks_refused = ${refused} where shop = ${shop}`;
   return refused.length ? `Shopify refused notifications: ${refused.join(", ")}` : "change notifications active";
+}
+
+/** Record each collection's current product list, so later additions, removals and reordering can be logged. */
+async function seedCollections(shop: string, admin: Admin, more: () => boolean): Promise<string> {
+  const list = await gql<{ collections: { nodes: Array<{ id: string }> } }>(admin, `{ collections(first: 250) { nodes { id } } }`);
+  const ids = list.collections.nodes.map((n) => numericId(n.id)!);
+  const have = await db()`
+    select object_id from naga_log.object_snapshots
+    where shop = ${shop} and kind = 'collection' and data ? 'products' and object_id = any(${ids})`;
+  const done = new Set(have.map((r) => Number(r.object_id)));
+  let recorded = 0;
+  for (const id of ids) {
+    if (done.has(id)) continue;
+    if (!more()) break;
+    const products = await fetchCollectionProducts(admin, id);
+    if (!products) continue;
+    // "seeded": the other collection fields come from a different API, so the first notification only sets them.
+    await db()`
+      insert into naga_log.object_snapshots (shop, kind, object_id, data)
+      values (${shop}, 'collection', ${id}, ${db().json({ products, seeded: true } as never)})
+      on conflict (shop, kind, object_id) do update set data = naga_log.object_snapshots.data || jsonb_build_object('products', ${db().json(products as never)}::jsonb)`;
+    recorded++;
+  }
+  const remaining = ids.length - done.size - recorded;
+  if (remaining <= 0) await db()`update naga_log.shops set collections_cursor = 'done' where shop = ${shop}`;
+  return remaining > 0 ? `collections: ${recorded} recorded, ${remaining} to go` : "collection contents recorded";
 }
 
 // ---------- first import of current prices, stock and product details ----------
@@ -320,13 +363,13 @@ async function resolvePending(shop: string): Promise<string> {
     let actor: { type: string; name: string } | null = null;
 
     if (r.category === "inventory" && r.resource_id && r.delta !== null) {
-      const kind = Number(r.delta) < 0 ? "order" : "refund";
+      const kinds = Number(r.delta) < 0 ? ["order"] : ["refund", "cancel"];
       const [o] = await db()`
-        select order_name from naga_log.recent_order_items
-        where shop = ${shop} and kind = ${kind} and variant_id = ${r.resource_id}
+        select order_name, kind from naga_log.recent_order_items
+        where shop = ${shop} and kind = any(${kinds}) and variant_id = ${r.resource_id}
           and created_at between ${r.occurred_at}::timestamptz - interval '5 minutes' and ${r.occurred_at}::timestamptz + interval '2 minutes'
         order by abs(extract(epoch from created_at - ${r.occurred_at}::timestamptz)) limit 1`;
-      if (o) actor = { type: "order", name: kind === "order" ? `Order ${o.order_name}` : `Refund on ${o.order_name}` };
+      if (o) actor = { type: "order", name: o.kind === "order" ? `Order ${o.order_name}` : o.kind === "cancel" ? `Cancelled order ${o.order_name}` : `Refund on ${o.order_name}` };
     }
 
     if (!actor) {

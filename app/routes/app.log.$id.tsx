@@ -51,6 +51,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
     origin: ORIGIN[row.origin] ?? row.origin,
     message: typeof details.message === "string" ? details.message : null,
     adminUrl: path && adminId ? `shopify://admin/${path}/${adminId}` : null,
+    productId: row.product_id,
     resourceType: row.resource_type,
     related: related.map((r) => ({
       id: r.id, when: short.format(new Date(r.occurred_at)), ...describeRow({ ...r, resource_type: row.resource_type, resource_title: null, sku: null, location: null, details: null }),
@@ -66,6 +67,10 @@ export default function Entry() {
   return (
     <s-page heading={e.title}>
       <s-link slot="breadcrumb-actions" href="/app/log">Change log</s-link>
+      {e.productId && ["price", "compare_at_price", "cost", "product", "variant", "status", "channel"].includes(e.rawCategory) && (
+        <s-button slot="secondary-actions" href={`/app/prices/${e.productId}`}>Price history</s-button>
+      )}
+      {e.rawCategory === "inventory" && <s-button slot="secondary-actions" href="/app/inventory">Stock movements</s-button>}
       {e.adminUrl && (
         <s-button slot="secondary-actions" href={e.adminUrl} target="_blank">{`Open ${e.resourceType === "variant" ? "product" : e.resourceType} in Shopify`}</s-button>
       )}

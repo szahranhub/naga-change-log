@@ -14,6 +14,9 @@ const CONTENTS: Array<[string, string]> = [
   ["log", "Reading the change log"],
   ["who", "Who made a change"],
   ["filters", "Searching and filtering"],
+  ["prices", "Price history"],
+  ["inventory", "Inventory: reasons, alerts, stock-outs, daily report"],
+  ["collections", "Collections and product details"],
   ["editor", "Editing prices and stock"],
   ["export", "Exporting"],
   ["settings", "Settings"],
@@ -95,6 +98,47 @@ export default function Help() {
           <s-list-item>Who shows changes from one person, app or source.</s-list-item>
           <s-list-item>From and To limit the dates. Leave either empty for an open range.</s-list-item>
           <s-list-item>Filters stay in the page address, so you can bookmark a view or share it with a colleague.</s-list-item>
+        </s-unordered-list>
+      </s-section>
+
+      <s-section heading="Price history" id="prices">
+        <s-stack gap="small">
+          <s-paragraph>
+            Prices lists products whose prices changed in the last 30 days, and lets you search any product. Each product page
+            shows a chart of price (gold line) and compare-at price (grey dashed line) over time, with green markers where a
+            sale started and red markers where it ended, followed by every price change and who made it.
+          </s-paragraph>
+          <s-paragraph>
+            A sale starts when the compare-at price becomes higher than the price, and ends when it no longer is. Variants with
+            exactly the same price history are shown as one line; pick other variants from the Variants menu.
+          </s-paragraph>
+        </s-stack>
+      </s-section>
+
+      <s-section heading="Inventory" id="inventory">
+        <s-stack gap="small">
+          <s-paragraph>Every stock movement is given a reason:</s-paragraph>
+          <s-unordered-list>
+            <s-list-item>Sale: an order took the stock.</s-list-item>
+            <s-list-item>Refund / restock: a refund or a cancelled order put stock back.</s-list-item>
+            <s-list-item>Staff correction: a staff member changed it (named when done on the Edit prices & stock page).</s-list-item>
+            <s-list-item>App adjustment: another app changed it.</s-list-item>
+            <s-list-item>Unexplained: Shopify reported no order, staff member or app. Manual edits in the regular Shopify admin also land here, so it's best to make stock corrections on the Edit prices & stock page.</s-list-item>
+          </s-unordered-list>
+          <s-paragraph>
+            Alerts lists unexplained drops of at least the number of units set in Settings. Stock-outs shows when each variant
+            ran out, when it came back and how long it was unavailable. Daily report gives opening stock, units sold, refunds,
+            adjustments, unexplained changes and closing stock for each product on a chosen day; all pages can be exported to CSV.
+          </s-paragraph>
+          <s-paragraph>Stock is tracked from the day the app was installed; Shopify doesn't provide earlier stock history to apps.</s-paragraph>
+        </s-stack>
+      </s-section>
+
+      <s-section heading="Collections and product details" id="collections">
+        <s-unordered-list>
+          <s-list-item>Collections: created or deleted, title, URL, sort order, conditions, visibility, description, theme template, products added or removed, and the order of products in manually sorted collections (with the biggest moves listed).</s-list-item>
+          <s-list-item>Products: title, URL, vendor, type, tags, description, images, options (such as sizes and colours), theme template, SEO title and description, custom metafields, variants, SKUs, status and online store visibility.</s-list-item>
+          <s-list-item>Collection contents and SEO/metafield tracking start from this update; the first change after that sets the starting point.</s-list-item>
         </s-unordered-list>
       </s-section>
 

@@ -30,7 +30,7 @@ export async function handleWebhook(topic: string, shop: string, payload: Payloa
     case "COLLECTIONS_CREATE":
     case "COLLECTIONS_UPDATE":
     case "COLLECTIONS_DELETE":
-      return collection(shop, t, payload);
+      return collection(shop, t, payload, admin);
     case "DISCOUNTS_CREATE":
     case "DISCOUNTS_UPDATE":
     case "DISCOUNTS_DELETE":
@@ -38,6 +38,13 @@ export async function handleWebhook(topic: string, shop: string, payload: Payloa
     case "ORDERS_CREATE":
       return orderCreated(shop, payload);
     case "ORDERS_CANCELLED":
+      // Cancelled orders can put stock back: remember the lines so those increases are explained.
+      for (const l of payload.line_items ?? []) {
+        if (!l.variant_id) continue;
+        await db()`
+          insert into naga_log.recent_order_items (shop, kind, order_id, order_name, variant_id, quantity, created_at)
+          values (${shop}, 'cancel', ${payload.id}, ${payload.name}, ${l.variant_id}, ${l.quantity}, ${date(payload.cancelled_at) ?? now})`;
+      }
       return db().begin((q) =>
         recordChanges(q, shop, [{
           category: "order", action: "cancelled", resourceType: "order", resourceId: payload.id,
@@ -81,7 +88,7 @@ async function productUpdate(shop: string, p: ProductPayload & { updated_at?: st
     const vrows = await q`select * from naga_log.variant_snapshots where shop = ${shop} and product_id = ${p.id}`;
     const prevVariants = new Map<number, VariantSnap>(vrows.map((r) => [Number(r.variant_id), r as unknown as VariantSnap]));
     let prev: ProductSnap | null = prevRow
-      ? { ...(prevRow as unknown as ProductSnap), variant_ids: (prevRow.variant_ids ?? []).map(Number) }
+      ? { ...(prevRow as unknown as ProductSnap), variant_ids: (prevRow.variant_ids ?? []).map(Number), extra: prevRow.extra ?? null }
       : null;
     if (!prev && prevVariants.size) {
       // Variants were recorded during the first import but the product row wasn't yet: compare variants only.
@@ -94,13 +101,13 @@ async function productUpdate(shop: string, p: ProductPayload & { updated_at?: st
 
     await q`
       insert into naga_log.product_snapshots
-        (shop, product_id, title, handle, vendor, product_type, tags, body_hash, image_count, variant_ids, seeded, source_updated_at)
+        (shop, product_id, title, handle, vendor, product_type, tags, body_hash, image_count, variant_ids, seeded, source_updated_at, extra)
       values (${shop}, ${next.product_id}, ${next.title}, ${next.handle}, ${next.vendor}, ${next.product_type}, ${next.tags},
-              ${next.body_hash}, ${next.image_count}, ${next.variant_ids}, false, ${updatedAt})
+              ${next.body_hash}, ${next.image_count}, ${next.variant_ids}, false, ${updatedAt}, ${next.extra ? q.json(next.extra as never) : null})
       on conflict (shop, product_id) do update set
         title = excluded.title, handle = excluded.handle, vendor = excluded.vendor, product_type = excluded.product_type,
         tags = excluded.tags, body_hash = excluded.body_hash, image_count = excluded.image_count,
-        variant_ids = excluded.variant_ids, seeded = false, source_updated_at = excluded.source_updated_at`;
+        variant_ids = excluded.variant_ids, seeded = false, source_updated_at = excluded.source_updated_at, extra = excluded.extra`;
     for (const v of nextVariants) await upsertVariant(q, shop, v);
     if (removedVariantIds.length) {
       await q`delete from naga_log.variant_snapshots where shop = ${shop} and variant_id = any(${removedVariantIds})`;
@@ -180,10 +187,12 @@ async function inventoryItem(shop: string, p: Payload) {
 async function objectChange(
   shop: string, kind: string, id: number, data: Record<string, unknown> | null, labels: Record<string, string>,
   build: (prev: Record<string, unknown> | null) => Change[], occurredAt: Date, actor?: Actor,
+  carry?: (prev: Record<string, unknown> | null) => Record<string, unknown>,
 ) {
   await db().begin(async (q) => {
     const [prev] = await q`select data from naga_log.object_snapshots where shop = ${shop} and kind = ${kind} and object_id = ${id} for update`;
     const changes = build(prev?.data ?? null);
+    if (data && carry) data = { ...data, ...carry(prev?.data ?? null) };
     if (data) {
       await q`
         insert into naga_log.object_snapshots (shop, kind, object_id, data) values (${shop}, ${kind}, ${id}, ${q.json(data as never)})
@@ -196,24 +205,112 @@ async function objectChange(
   void labels;
 }
 
-async function collection(shop: string, t: string, p: Payload) {
+type CollectionProducts = { sortOrder: string | null; ids: number[]; titles: Record<string, string>; complete: boolean };
+
+/** The products in a collection, in the collection's own order (first 250). */
+export async function fetchCollectionProducts(admin: AdminGraphql, id: number): Promise<CollectionProducts | null> {
+  try {
+    const res = await admin.graphql(`query($id: ID!) {
+      collection(id: $id) { sortOrder products(first: 250, sortKey: COLLECTION_DEFAULT) { nodes { id title } pageInfo { hasNextPage } } } }`,
+      { variables: { id: `gid://shopify/Collection/${id}` } });
+    const json = (await res.json()) as { data?: { collection?: { sortOrder: string; products: { nodes: Array<{ id: string; title: string }>; pageInfo: { hasNextPage: boolean } } } | null } };
+    const c = json.data?.collection;
+    if (!c) return null;
+    const ids = c.products.nodes.map((n) => numericId(n.id)!);
+    return {
+      sortOrder: c.sortOrder, ids, complete: !c.products.pageInfo.hasNextPage,
+      titles: Object.fromEntries(c.products.nodes.map((n) => [String(numericId(n.id)), n.title])),
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** Products added, removed or (in manually sorted collections) moved. */
+export function diffCollectionProducts(prev: CollectionProducts | undefined, next: CollectionProducts | null): Array<{ field: string; oldValue: string | null; newValue: string | null; details?: Record<string, unknown> }> {
+  if (!prev || !next || !prev.complete || !next.complete) return [];
+  const out: Array<{ field: string; oldValue: string | null; newValue: string | null; details?: Record<string, unknown> }> = [];
+  const before = new Set(prev.ids);
+  const after = new Set(next.ids);
+  const name = (id: number, c: CollectionProducts) => c.titles[String(id)] ?? `Product ${id}`;
+  for (const id of next.ids) if (!before.has(id)) out.push({ field: "Product added", oldValue: null, newValue: name(id, next), details: { product_id: id } });
+  for (const id of prev.ids) if (!after.has(id)) out.push({ field: "Product removed", oldValue: name(id, prev), newValue: null, details: { product_id: id } });
+  if (next.sortOrder === "MANUAL" && prev.sortOrder === "MANUAL") {
+    const kept = next.ids.filter((id) => before.has(id));
+    const prevKept = prev.ids.filter((id) => after.has(id));
+    const moves = kept
+      .map((id, i) => ({ id, from: prevKept.indexOf(id) + 1, to: i + 1 }))
+      .filter((m) => m.from !== m.to)
+      .sort((a, b) => Math.abs(b.from - b.to) - Math.abs(a.from - a.to));
+    if (moves.length) {
+      const top = moves.slice(0, 5).map((m) => `${name(m.id, next)}: ${m.from} → ${m.to}`);
+      out.push({
+        field: "Product order", oldValue: null,
+        newValue: `${moves.length} product${moves.length === 1 ? "" : "s"} moved`,
+        details: { message: top.join("; ") + (moves.length > 5 ? `; +${moves.length - 5} more` : "") },
+      });
+    }
+  }
+  return out;
+}
+
+async function collection(shop: string, t: string, p: Payload, admin?: AdminGraphql) {
   const id = Number(p.id);
+  const products = t !== "COLLECTIONS_DELETE" && admin ? await fetchCollectionProducts(admin, id) : null;
   const data = t === "COLLECTIONS_DELETE" ? null : {
     title: p.title ?? null, handle: p.handle ?? null, sort_order: p.sort_order ?? null,
     visible: p.published_at ? "Visible" : "Hidden", rules: p.rules ?? null, disjunctive: p.disjunctive ?? null,
-    body: bodyHash(p.body_html),
+    body: bodyHash(p.body_html), template: p.template_suffix || null,
+    ...metafieldFields(p.metafields),
+    ...(p.metafields !== undefined ? { mf_seen: true } : {}),
   };
-  const labels = { title: "Title", handle: "URL handle", sort_order: "Sort order", visible: "Online store", rules: "Conditions", disjunctive: "Match any condition", body: "Description" };
+  const labels: Record<string, string> = {
+    title: "Title", handle: "URL handle", sort_order: "Sort order", visible: "Online store", rules: "Conditions",
+    disjunctive: "Match any condition", body: "Description", template: "Theme template",
+  };
   const base = { category: "collection", resourceType: "collection", resourceId: id };
   await objectChange(shop, "collection", id, data, labels, (prev) => {
     const title = (data?.title as string) ?? (prev?.title as string) ?? `Collection ${id}`;
     if (t === "COLLECTIONS_CREATE") return [{ ...base, action: "created", resourceTitle: title, field: "Collection", newValue: title }];
     if (t === "COLLECTIONS_DELETE") return [{ ...base, action: "deleted", resourceTitle: title, field: "Collection", oldValue: title }];
-    return diffFields(prev, data!, labels).map((d) => ({
+    // Metafields (SEO and custom fields) are compared only when Shopify included them in this notification.
+    // Only once both the previous and this notification carried metafields, so turning them on doesn't log false changes.
+    const allLabels = prev?.mf_seen && p.metafields !== undefined ? { ...labels, ...metafieldLabels(prev, data!) } : labels;
+    // A seeded record only holds the product list; its other fields are set by this first notification.
+    const fieldChanges = diffFields(prev?.seeded ? null : prev, data!, allLabels).map((d) => ({
       ...base, action: "updated", resourceTitle: title, field: d.field,
       oldValue: d.field === "Description" ? null : d.oldValue, newValue: d.field === "Description" ? "(edited)" : d.newValue,
     }));
-  }, date(p.updated_at) ?? new Date());
+    const memberChanges = diffCollectionProducts(prev?.products as CollectionProducts | undefined, products).map((d) => ({
+      ...base, action: "updated", resourceTitle: title, field: d.field, oldValue: d.oldValue, newValue: d.newValue,
+      productId: (d.details?.product_id as number | undefined) ?? null, details: d.details ?? null,
+    }));
+    return [...fieldChanges, ...memberChanges];
+  }, date(p.updated_at) ?? new Date(), undefined, (prev) => ({
+    // keep the last known product list if this notification couldn't read it, and metafields Shopify didn't include
+    ...(products ? { products } : prev?.products ? { products: prev.products } : {}),
+    ...(p.metafields === undefined && prev
+      ? Object.fromEntries(Object.entries(prev).filter(([k]) => k.startsWith("mf:") || k === "mf_seen"))
+      : {}),
+  }));
+}
+
+/** SEO fields and other metafields from a notification, as flat "mf:namespace.key" entries. */
+export function metafieldFields(metafields: unknown): Record<string, string | null> {
+  if (!Array.isArray(metafields)) return {};
+  const out: Record<string, string | null> = {};
+  for (const m of metafields as Array<{ namespace?: string; key?: string; value?: unknown }>) {
+    if (!m?.namespace || !m.key) continue;
+    out[`mf:${m.namespace}.${m.key}`] = m.value === null || m.value === undefined ? null : String(m.value).slice(0, 500);
+  }
+  return out;
+}
+
+const MF_NAMES: Record<string, string> = { "mf:global.title_tag": "SEO title", "mf:global.description_tag": "SEO description" };
+
+export function metafieldLabels(prev: Record<string, unknown> | null, next: Record<string, unknown>): Record<string, string> {
+  const keys = new Set([...Object.keys(prev ?? {}), ...Object.keys(next)].filter((k) => k.startsWith("mf:")));
+  return Object.fromEntries([...keys].map((k) => [k, MF_NAMES[k] ?? `Metafield ${k.slice(3)}`]));
 }
 
 async function discount(shop: string, t: string, p: Payload) {
