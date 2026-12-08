@@ -23,38 +23,40 @@ const NOISE_FILTER =
   "AND -action:confirmed AND -action:confirmation_number_generated AND -action:chargeback_risk_assessed " +
   "AND -subject_type:CUSTOMER AND comments:false";
 
-export type SyncResult = { shop: string; notes: string[] };
+export type SyncResult = { shop: string; notes: string[]; error: string | null };
 
 /** One sync pass for a shop, stopping before the time budget runs out. */
 export async function syncShop(shop: string, budgetMs = 45_000): Promise<SyncResult> {
   const started = Date.now();
   const left = () => budgetMs - (Date.now() - started);
   const notes: string[] = [];
-  await ensureShop(shop);
-  // A function stopped mid-query can leave a connection stuck; clear any of ours older than 2 minutes.
-  await db()`select pg_terminate_backend(pid) from pg_stat_activity
-             where usename = current_user and pid <> pg_backend_pid() and state = 'active' and now() - xact_start > interval '2 minutes'`.catch(() => {});
-  const { admin, session } = await unauthenticated.admin(shop);
-
-  const [state] = await db()`select * from naga_log.shops where shop = ${shop}`;
-  if (!state.webhooks_registered_at) {
-    await registerWebhooks({ session });
-    await db()`update naga_log.shops set webhooks_registered_at = now() where shop = ${shop}`;
-    notes.push("change notifications registered");
-  }
-
+  let error: string | null = null;
   try {
+    await ensureShop(shop);
+    // A function stopped mid-query can leave a connection stuck; clear any of ours older than 2 minutes.
+    await db()`select pg_terminate_backend(pid) from pg_stat_activity
+               where usename = current_user and pid <> pg_backend_pid() and state = 'active' and now() - xact_start > interval '2 minutes'`.catch(() => {});
+    const { admin, session } = await unauthenticated.admin(shop);
+
+    const [state] = await db()`select * from naga_log.shops where shop = ${shop}`;
+    if (!state.webhooks_registered_at) {
+      await registerWebhooks({ session });
+      await db()`update naga_log.shops set webhooks_registered_at = now() where shop = ${shop}`;
+      notes.push("change notifications registered");
+    }
     if (!state.snapshot_done) notes.push(await seedSnapshots(shop, admin, () => left() > 20_000));
     notes.push(await syncLiveEvents(shop, admin, () => left() > 20_000));
     notes.push(await resolvePending(shop));
     if (!state.backfill_done && left() > 15_000) notes.push(await backfill(shop, admin, () => left() > 12_000));
     await prune(shop);
   } catch (err) {
-    notes.push(`stopped early: ${(err as Error).message}`);
+    error = (err as Error).message ?? String(err);
+    console.error(`sync for ${shop} stopped early`, err);
+    notes.push(`stopped early: ${error}`);
   }
   const note = notes.filter(Boolean).join("; ");
   await db()`update naga_log.shops set last_sync_at = now(), last_sync_note = ${note} where shop = ${shop}`;
-  return { shop, notes };
+  return { shop, notes, error };
 }
 
 // ---------- first import of current prices, stock and product details ----------

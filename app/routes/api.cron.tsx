@@ -29,7 +29,7 @@ async function run(request: Request) {
     try {
       results.push(await syncShop(s.shop, 45_000));
     } catch (err) {
-      results.push({ shop: s.shop, notes: [`failed: ${(err as Error).message}`] });
+      results.push({ shop: s.shop, notes: [], error: (err as Error).message });
     }
   }
   return Response.json({ ok: true, results });

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { useFetcher, useRevalidator } from "react-router";
+import { useRevalidator } from "react-router";
 import { HISTORY_LABEL } from "../lib/history";
 
 export type ImportState = {
@@ -40,43 +40,62 @@ export function Bar({ pct }: { pct: number }) {
 export function ImportPanel({ initial, totalVariants, autoSync = false, compact = false }: {
   initial: ImportState; totalVariants: number | null; autoSync?: boolean; compact?: boolean;
 }) {
-  const fetcher = useFetcher<SyncResult>();
   const revalidator = useRevalidator();
   const [running, setRunning] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [state, setState] = useState<ImportState>(initial);
   const runningRef = useRef(false);
-  const state = fetcher.data?.state ?? initial;
-  const busy = fetcher.state !== "idle";
 
-  const runOnce = () => fetcher.submit({}, { method: "post", action: "/app/sync" });
+  useEffect(() => setState(initial), [initial]);
 
-  // Keep going while "running" and the import isn't finished.
-  useEffect(() => {
-    if (fetcher.state !== "idle" || !fetcher.data) return;
-    revalidator.revalidate();
-    if (fetcher.data.error) {
-      shopify.toast.show("Sync stopped: " + fetcher.data.error.slice(0, 80), { isError: true });
+  /**
+   * One sync pass. Calls the app directly with Shopify's sign-in token, so a failed sign-in check shows a message
+   * instead of navigating away.
+   */
+  async function runOnce(): Promise<boolean> {
+    setBusy(true);
+    try {
+      const token = await shopify.idToken();
+      const res = await fetch("/app/sync", { method: "POST", headers: { Authorization: `Bearer ${token}`, Accept: "application/json" } });
+      const ct = res.headers.get("content-type") ?? "";
+      if (!res.ok || !ct.includes("application/json")) throw new Error(res.status === 401 ? "Your Shopify session expired. Reload the page and try again." : `The app answered ${res.status}.`);
+      const data = (await res.json()) as SyncResult;
+      if (data.state) setState(data.state);
+      revalidator.revalidate();
+      if (data.error) throw new Error(data.error);
+      return Boolean(data.state?.complete);
+    } catch (err) {
+      shopify.toast.show(`Sync stopped: ${(err as Error).message}`.slice(0, 120), { isError: true });
       runningRef.current = false;
       setRunning(false);
-      return;
+      return true;
+    } finally {
+      setBusy(false);
     }
-    if (runningRef.current && !fetcher.data.state?.complete) runOnce();
-    else if (runningRef.current) {
-      runningRef.current = false;
-      setRunning(false);
-      shopify.toast.show("Import finished");
+  }
+
+  async function loop() {
+    while (runningRef.current) {
+      const done = await runOnce();
+      if (done && runningRef.current) {
+        shopify.toast.show("Import finished");
+        break;
+      }
     }
-  }, [fetcher.state, fetcher.data]); // eslint-disable-line react-hooks/exhaustive-deps
+    runningRef.current = false;
+    setRunning(false);
+  }
 
   useEffect(() => {
     if (!autoSync || !initial.complete) return;
     const stale = !initial.lastSyncAt || Date.now() - new Date(initial.lastSyncAt).getTime() > 5 * 60_000;
-    if (stale) runOnce();
+    if (stale) void runOnce();
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const start = () => {
     runningRef.current = true;
     setRunning(true);
-    runOnce();
+    void loop();
   };
   const stop = () => {
     runningRef.current = false;
@@ -90,7 +109,7 @@ export function ImportPanel({ initial, totalVariants, autoSync = false, compact 
       <s-stack direction="inline" gap="small" alignItems="center">
         <s-badge tone="success">Up to date</s-badge>
         <s-text color="subdued">{`Last sync ${timeAgo(state.lastSyncAt)}`}</s-text>
-        <s-button variant="tertiary" loading={busy} onClick={runOnce}>Sync now</s-button>
+        <s-button variant="tertiary" loading={busy} onClick={() => void runOnce()}>Sync now</s-button>
       </s-stack>
     );
   }
@@ -122,9 +141,9 @@ export function ImportPanel({ initial, totalVariants, autoSync = false, compact 
       </s-stack>
       <s-stack direction="inline" gap="small" alignItems="center">
         {state.complete ? (
-          <s-button loading={busy} onClick={runOnce}>Sync now</s-button>
+          <s-button loading={busy} onClick={() => void runOnce()}>Sync now</s-button>
         ) : running ? (
-          <s-button onClick={stop}>Pause import</s-button>
+          <s-button onClick={stop} loading={busy && !running}>Pause import</s-button>
         ) : (
           <s-button variant="primary" onClick={start}>{state.started ? "Continue import" : "Start import"}</s-button>
         )}
