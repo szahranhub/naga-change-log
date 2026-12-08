@@ -12,10 +12,10 @@ export async function loader({ request }: LoaderFunctionArgs) {
 
 /** Runs one sync pass (import step, activity check, attribution) for the signed-in store. */
 export async function action({ request }: ActionFunctionArgs) {
-  const { session } = await authenticate.admin(request);
+  const { session, admin } = await authenticate.admin(request);
   let error: string | null = null;
   try {
-    error = (await syncShop(session.shop, 35_000)).error;
+    error = (await syncShop(session.shop, 35_000, admin)).error;
   } catch (err) {
     error = (err as Error).message ?? String(err);
     console.error("sync failed", err);

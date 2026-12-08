@@ -26,7 +26,8 @@ const NOISE_FILTER =
 export type SyncResult = { shop: string; notes: string[]; error: string | null };
 
 /** One sync pass for a shop, stopping before the time budget runs out. */
-export async function syncShop(shop: string, budgetMs = 45_000): Promise<SyncResult> {
+/** adminOverride: the signed-in staff member's client, used when a sync is started from the app. */
+export async function syncShop(shop: string, budgetMs = 45_000, adminOverride?: Admin): Promise<SyncResult> {
   const started = Date.now();
   const left = () => budgetMs - (Date.now() - started);
   const notes: string[] = [];
@@ -36,10 +37,9 @@ export async function syncShop(shop: string, budgetMs = 45_000): Promise<SyncRes
     // A function stopped mid-query can leave a connection stuck; clear any of ours older than 2 minutes.
     await db()`select pg_terminate_backend(pid) from pg_stat_activity
                where usename = current_user and pid <> pg_backend_pid() and state = 'active' and now() - xact_start > interval '2 minutes'`.catch(() => {});
-    const { admin, session } = await unauthenticated.admin(shop);
+    const admin: Admin = adminOverride ?? (await unauthenticated.admin(shop)).admin;
 
     const [state] = await db()`select * from naga_log.shops where shop = ${shop}`;
-    void session;
     if (!state.webhooks_registered_at || Date.now() - new Date(state.webhooks_registered_at).getTime() > 6 * 3600_000) {
       notes.push(await ensureWebhooks(shop, admin));
     }
