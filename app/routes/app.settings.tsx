@@ -12,7 +12,7 @@ const GROUPS: Array<{ heading: string; keys: string[] }> = [
   { heading: "Pricing", keys: ["price", "compare_at_price", "cost"] },
   { heading: "Stock", keys: ["inventory"] },
   { heading: "Products", keys: ["product", "variant", "status", "channel"] },
-  { heading: "Store", keys: ["collection", "discount", "theme", "content"] },
+  { heading: "Store", keys: ["collection", "discount", "shipping", "theme", "content"] },
   { heading: "Orders & other", keys: ["order", "other"] },
 ];
 

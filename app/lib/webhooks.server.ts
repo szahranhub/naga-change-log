@@ -5,6 +5,7 @@ import {
 } from "./diff";
 import { recordChanges, locationName, type Q } from "./store.server";
 import type { Actor } from "./events";
+import { fetchShippingProfile } from "./shipping.server";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Payload = any;
@@ -31,6 +32,10 @@ export async function handleWebhook(topic: string, shop: string, payload: Payloa
     case "COLLECTIONS_UPDATE":
     case "COLLECTIONS_DELETE":
       return collection(shop, t, payload, admin);
+    case "PROFILES_CREATE":
+    case "PROFILES_UPDATE":
+    case "PROFILES_DELETE":
+      return shippingProfile(shop, t, payload, admin);
     case "DISCOUNTS_CREATE":
     case "DISCOUNTS_UPDATE":
     case "DISCOUNTS_DELETE":
@@ -311,6 +316,27 @@ const MF_NAMES: Record<string, string> = { "mf:global.title_tag": "SEO title", "
 export function metafieldLabels(prev: Record<string, unknown> | null, next: Record<string, unknown>): Record<string, string> {
   const keys = new Set([...Object.keys(prev ?? {}), ...Object.keys(next)].filter((k) => k.startsWith("mf:")));
   return Object.fromEntries([...keys].map((k) => [k, MF_NAMES[k] ?? `Metafield ${k.slice(3)}`]));
+}
+
+/** Shipping profiles: zones, rates, conditions, shipping origins and the products using the profile. */
+async function shippingProfile(shop: string, t: string, p: Payload, admin?: AdminGraphql) {
+  const id = numericId(p.admin_graphql_api_id) ?? Number(p.id);
+  const base = { category: "shipping", resourceType: "shipping", resourceId: id };
+  const snap = t !== "PROFILES_DELETE" && admin ? await fetchShippingProfile(admin, id) : null;
+  const data = t === "PROFILES_DELETE" ? null : snap ? { ...snap.data, complete: snap.complete ? "1" : "0" } : null;
+  if (t !== "PROFILES_DELETE" && !data) return; // could not read it; the next notification will compare again
+  const label = (k: string) => (k === "name" ? "Profile name" : k === "variants" ? "Products using this profile" : k);
+  await objectChange(shop, "shipping", id, data, {}, (prev) => {
+    const title = (snap?.name ?? (prev?.name as string) ?? p.name ?? `Shipping profile ${id}`) as string;
+    if (t === "PROFILES_CREATE") return [{ ...base, action: "created", resourceTitle: title, field: "Shipping profile", newValue: title }];
+    if (t === "PROFILES_DELETE") return [{ ...base, action: "deleted", resourceTitle: title, field: "Shipping profile", oldValue: title }];
+    if (!prev || prev.complete !== "1" || data!.complete !== "1") return [];
+    const keys = new Set([...Object.keys(prev), ...Object.keys(data!)].filter((k) => k !== "complete"));
+    const labels = Object.fromEntries([...keys].map((k) => [k, label(k)]));
+    return diffFields(prev, data!, labels).map((d) => ({
+      ...base, action: "updated", resourceTitle: title, field: d.field, oldValue: d.oldValue, newValue: d.newValue,
+    }));
+  }, date(p.updated_at) ?? new Date());
 }
 
 async function discount(shop: string, t: string, p: Payload) {

@@ -42,7 +42,7 @@ admin. The log therefore shows:
 | `SHOPIFY_API_KEY` | Client ID from the app in the Shopify Dev Dashboard |
 | `SHOPIFY_API_SECRET` | Client secret from the same page (mark as Sensitive) |
 | `SHOPIFY_APP_URL` | The app's Vercel URL, e.g. `https://naga-change-log.vercel.app` |
-| `SCOPES` | `read_products,write_products,read_inventory,write_inventory,read_locations,read_orders,read_order_edits,read_fulfillments,read_discounts,read_themes` |
+| `SCOPES` | `read_products,write_products,read_inventory,write_inventory,read_locations,read_orders,read_order_edits,read_fulfillments,read_discounts,read_themes,read_shipping` |
 | `DATABASE_URL` | Supabase transaction pooler string for the `naga_log_app` role (mark as Sensitive) |
 | `SHOP_TIMEZONE` | `Africa/Cairo` |
 

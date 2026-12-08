@@ -11,6 +11,7 @@ export const CATEGORIES: Record<string, string> = {
   channel: "Online store visibility",
   collection: "Collections",
   discount: "Discounts",
+  shipping: "Shipping",
   order: "Orders",
   theme: "Theme",
   content: "Pages & blog",

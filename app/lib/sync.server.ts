@@ -6,6 +6,7 @@ import { recordChanges, ensureShop } from "./store.server";
 import { fetchCollectionProducts } from "./webhooks.server";
 import { getSettings } from "./settings.server";
 import { likelyActor, prunePresence } from "./presence.server";
+import { fetchShippingProfile, listShippingProfileIds } from "./shipping.server";
 
 type Admin = Awaited<ReturnType<typeof unauthenticated.admin>>["admin"];
 
@@ -60,6 +61,7 @@ export async function syncShop(shop: string, budgetMs = 45_000, adminOverride?: 
     if (state.snapshot_done && state.collections_cursor !== "done") {
       await step("collections", () => seedCollections(shop, admin, () => left() > 22_000));
     }
+    await step("shipping", () => seedShipping(shop, admin));
     await step("activity", () => syncLiveEvents(shop, admin, () => left() > 20_000));
     await step("attribution", () => resolvePending(shop));
     if (!state.backfill_done && left() > 15_000) await step("history", () => backfill(shop, admin, () => left() > 12_000));
@@ -110,6 +112,25 @@ async function ensureWebhooks(shop: string, admin: Admin): Promise<string> {
   }
   await db()`update naga_log.shops set webhooks_registered_at = now(), webhooks_refused = ${refused} where shop = ${shop}`;
   return refused.length ? `Shopify refused notifications: ${refused.join(", ")}` : "change notifications active";
+}
+
+/** Record each shipping profile's current rates once, so later edits can be compared (nothing is logged for this). */
+async function seedShipping(shop: string, admin: Admin): Promise<string> {
+  const ids = await listShippingProfileIds(admin);
+  if (!ids.length) return "";
+  const have = await db()`select object_id from naga_log.object_snapshots where shop = ${shop} and kind = 'shipping' and object_id = any(${ids})`;
+  const done = new Set(have.map((r) => Number(r.object_id)));
+  let n = 0;
+  for (const id of ids) {
+    if (done.has(id)) continue;
+    const snap = await fetchShippingProfile(admin, id);
+    if (!snap) continue;
+    const data = { ...snap.data, complete: snap.complete ? "1" : "0" };
+    await db()`insert into naga_log.object_snapshots (shop, kind, object_id, data) values (${shop}, 'shipping', ${id}, ${db().json(data as never)})
+               on conflict (shop, kind, object_id) do nothing`;
+    n++;
+  }
+  return n ? `${n} shipping profile${n === 1 ? "" : "s"} recorded` : "";
 }
 
 /** Record each collection's current product list, so later additions, removals and reordering can be logged. */
