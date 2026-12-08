@@ -19,6 +19,7 @@ export default function App() {
       <ui-nav-menu>
         <a href="/app" rel="home">Home</a>
         <a href="/app/log">Change log</a>
+        <a href="/app/insights">Insights</a>
         <a href="/app/prices">Prices</a>
         <a href="/app/inventory">Inventory</a>
         <a href="/app/editor">Edit prices &amp; stock</a>

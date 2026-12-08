@@ -97,6 +97,7 @@ export default function Home() {
         </s-section>
 
         <s-section heading="Who made changes (7 days)">
+          <s-link href="/app/insights" slot="secondary-actions">More insights</s-link>
           {stats.topActors.length === 0 ? (
             <s-paragraph color="subdued">Nothing in the last 7 days.</s-paragraph>
           ) : (
@@ -116,7 +117,7 @@ export default function Home() {
             <s-paragraph color="subdued">Nothing in the last 7 days.</s-paragraph>
           ) : (
             <s-stack gap="small">
-              {stats.byCategory.slice(0, 7).map((c) => (
+              {stats.byCategory.slice(0, 10).map((c) => (
                 <s-stack key={c.category} direction="inline" justifyContent="space-between" alignItems="center">
                   <s-link href={`/app/log?cat=${c.category}`}>{CATEGORIES[c.category] ?? c.category}</s-link>
                   <s-text>{c.n.toLocaleString("en")}</s-text>
