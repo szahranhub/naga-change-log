@@ -9,12 +9,12 @@ export default async () => {
 };
 
 /** Posts "I have this product open" to the app and returns the product's latest changes. */
-async function ping(productId) {
+async function ping(productId, kind) {
   const token = await shopify.auth.idToken();
   const res = await fetch(`${APP_URL}/api/panel`, {
     method: "POST",
     headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-    body: JSON.stringify({ productId }),
+    body: JSON.stringify({ productId, kind }),
   });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return res.json();
@@ -28,6 +28,7 @@ function roleLabel(role) {
 
 function ProductPanel() {
   const productId = shopify.data.selected?.[0]?.id;
+  const kind = String(productId ?? "").includes("/Collection/") ? "collection" : "product";
   const [data, setData] = useState(null);
   const [error, setError] = useState(false);
 
@@ -35,7 +36,7 @@ function ProductPanel() {
     if (!productId) return undefined;
     let stopped = false;
     const run = () =>
-      ping(productId)
+      ping(productId, kind)
         .then((d) => {
           if (!stopped) {
             setData(d);
@@ -49,7 +50,7 @@ function ProductPanel() {
       stopped = true;
       clearInterval(timer);
     };
-  }, [productId]);
+  }, [productId, kind]);
 
   const others = data?.viewers ?? [];
   const summary = data
@@ -79,7 +80,7 @@ function ProductPanel() {
           <s-text color="subdued">Recent changes</s-text>
           {!data && !error && <s-text color="subdued">Loading…</s-text>}
           {data && data.changes.length === 0 && (
-            <s-text color="subdued">No changes recorded for this product yet.</s-text>
+            <s-text color="subdued">No changes recorded for this {kind} yet.</s-text>
           )}
           {data?.changes.map((c) => (
             <s-stack gap="none" key={c.id}>
@@ -91,7 +92,7 @@ function ProductPanel() {
 
         <s-link href={`app:app/log/${data?.changes?.[0]?.id ?? ""}`.replace(/\/$/, "")}>Open in Naga Change Log</s-link>
         <s-text color="subdued">
-          This card notes who has the product open, so changes Shopify doesn't name can be attributed.
+          This card notes who has the {kind} open, so changes Shopify doesn't name can be attributed.
         </s-text>
       </s-stack>
     </s-admin-block>

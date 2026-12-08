@@ -54,7 +54,7 @@ export async function recordChanges(q: Q, shop: string, changes: Change[], ctx: 
     // Not attributed yet: if someone had this product open in the admin, name them as the likely person.
     // Stock decreases wait for the order check first (an order is the more likely cause).
     if (actor.type === "pending" && ctx.origin === "webhook" && !(c.category === "inventory" && (c.delta ?? 0) < 0)) {
-      const likely = await likelyActor(q, shop, c.productId, ctx.occurredAt);
+      const likely = await likelyActor(q, shop, c.category === "collection" ? c.resourceId : c.productId, ctx.occurredAt);
       if (likely) {
         actor = { type: likely.type, name: likely.name };
         actorEmail = likely.email;

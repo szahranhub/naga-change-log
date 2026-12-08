@@ -266,8 +266,9 @@ async function insertEventChanges(
   const { categories } = await getSettings(shop);
   // Shopify says "a staff member" for these: name whoever had the product open, if anyone.
   for (const it of items) {
-    if (it.c.actor.type === "staff_admin" && it.c.productId && origin === "event") {
-      const likely = await likelyActor(db(), shop, it.c.productId, it.created);
+    const subject = it.c.category === "collection" ? it.c.resourceId : it.c.productId;
+    if (it.c.actor.type === "staff_admin" && subject && origin === "event") {
+      const likely = await likelyActor(db(), shop, subject, it.created);
       if (likely) it.c = { ...it.c, actor: { type: likely.type, name: likely.name } };
     }
   }
@@ -397,7 +398,7 @@ async function resolvePending(shop: string): Promise<string> {
 
     // A staff member (or nothing) reported: name whoever had the product open, if anyone.
     if (!actor || actor.type === "staff_admin") {
-      const likely = await likelyActor(db(), shop, r.product_id, new Date(r.occurred_at));
+      const likely = await likelyActor(db(), shop, r.category === "collection" ? r.resource_id : r.product_id, new Date(r.occurred_at));
       if (likely) actor = { type: likely.type, name: likely.name };
     }
 

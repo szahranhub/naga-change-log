@@ -64,11 +64,12 @@ export async function prunePresence(shop: string) {
  * Match this product's changes that are still "Being identified": an order or refund for stock movements,
  * otherwise whoever had the product open. Runs when the product-page card loads.
  */
-export async function resolveProductPending(shop: string, productId: number) {
+export async function resolveProductPending(shop: string, productId: number, kind: "product" | "collection" = "product") {
   const sql = db();
   const rows = await sql`
     select id, occurred_at, category, resource_id, delta from naga_log.change_log
-    where shop = ${shop} and product_id = ${productId} and actor_type = 'pending' and occurred_at < now() - interval '45 seconds'
+    where shop = ${shop} and actor_type = 'pending' and occurred_at < now() - interval '45 seconds'
+      and (${kind === "collection" ? sql`category = 'collection' and resource_id = ${productId}` : sql`product_id = ${productId}`})
     order by occurred_at limit 20`;
   for (const r of rows) {
     const at = new Date(r.occurred_at);

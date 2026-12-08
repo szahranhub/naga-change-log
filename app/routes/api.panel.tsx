@@ -14,8 +14,10 @@ async function handle(request: Request) {
   const { session, cors } = await authenticate.admin(request);
   const url = new URL(request.url);
   let productId = Number(url.searchParams.get("productId"));
+  let kind: "product" | "collection" = url.searchParams.get("kind") === "collection" ? "collection" : "product";
   if (!productId && request.method === "POST") {
-    const body = (await request.json().catch(() => ({}))) as { productId?: string | number };
+    const body = (await request.json().catch(() => ({}))) as { productId?: string | number; kind?: string };
+    kind = body.kind === "collection" ? "collection" : "product";
     productId = Number(String(body.productId ?? "").replace(/\D/g, ""));
   }
   if (!productId) return cors(Response.json({ error: "productId missing" }, { status: 400 }));
@@ -30,14 +32,15 @@ async function handle(request: Request) {
       }
     : null;
   if (me) await recordPresence(session.shop, productId, me);
-  await resolveProductPending(session.shop, productId).catch(() => {});
+  await resolveProductPending(session.shop, productId, kind).catch(() => {});
 
   const [rows, viewers] = await Promise.all([
     db()`
       select id, occurred_at, category, action, resource_type, resource_title, variant_title, sku, field, old_value, new_value,
              location, details, actor_name, actor_type
       from naga_log.change_log
-      where shop = ${session.shop} and product_id = ${productId}
+      where shop = ${session.shop}
+        and ${kind === "collection" ? db()`category = 'collection' and resource_id = ${productId}` : db()`product_id = ${productId}`}
       order by occurred_at desc, id desc limit 5`,
     currentViewers(session.shop, productId),
   ]);
