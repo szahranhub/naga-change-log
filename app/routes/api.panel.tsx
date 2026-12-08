@@ -60,5 +60,30 @@ async function handle(request: Request) {
   }));
 }
 
-export const loader = ({ request }: LoaderFunctionArgs) => handle(request);
-export const action = ({ request }: ActionFunctionArgs) => handle(request);
+/** Keep a short trail of card requests, to diagnose connection problems (no tokens or personal data stored). */
+async function logged(request: Request) {
+  const meta = { method: request.method, origin: request.headers.get("origin"), auth: request.headers.has("authorization") };
+  let status = 0;
+  let note: string | null = null;
+  try {
+    const res = await handle(request);
+    status = res.status;
+    return res;
+  } catch (err) {
+    if (err instanceof Response) {
+      status = err.status;
+      note = (err.headers.get("x-shopify-retry-invalid-session-request") ? "invalid session; " : "") + (err.headers.get("location") ?? "");
+      throw err;
+    }
+    status = 500;
+    note = (err as Error).message?.slice(0, 300) ?? String(err);
+    throw err;
+  } finally {
+    await db()`insert into naga_log.panel_requests (method, origin, has_auth, status, note)
+               values (${meta.method}, ${meta.origin}, ${meta.auth}, ${status}, ${note})`.catch(() => {});
+    await db()`delete from naga_log.panel_requests where at < now() - interval '2 days'`.catch(() => {});
+  }
+}
+
+export const loader = ({ request }: LoaderFunctionArgs) => logged(request);
+export const action = ({ request }: ActionFunctionArgs) => logged(request);
