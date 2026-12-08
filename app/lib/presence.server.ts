@@ -59,3 +59,35 @@ export async function likelyActor(q: Q | ReturnType<typeof db>, shop: string, pr
 export async function prunePresence(shop: string) {
   await db()`delete from naga_log.presence where shop = ${shop} and last_seen < now() - interval '7 days'`;
 }
+
+/**
+ * Match this product's changes that are still "Being identified": an order or refund for stock movements,
+ * otherwise whoever had the product open. Runs when the product-page card loads.
+ */
+export async function resolveProductPending(shop: string, productId: number) {
+  const sql = db();
+  const rows = await sql`
+    select id, occurred_at, category, resource_id, delta from naga_log.change_log
+    where shop = ${shop} and product_id = ${productId} and actor_type = 'pending' and occurred_at < now() - interval '45 seconds'
+    order by occurred_at limit 20`;
+  for (const r of rows) {
+    const at = new Date(r.occurred_at);
+    if (r.category === "inventory" && r.resource_id && r.delta !== null) {
+      const kinds = Number(r.delta) < 0 ? ["order"] : ["refund", "cancel"];
+      const [o] = await sql`
+        select order_name, kind from naga_log.recent_order_items
+        where shop = ${shop} and kind = any(${kinds}) and variant_id = ${r.resource_id}
+          and created_at between ${at}::timestamptz - interval '5 minutes' and ${at}::timestamptz + interval '2 minutes'
+        limit 1`;
+      if (o) {
+        const name = o.kind === "order" ? `Order ${o.order_name}` : o.kind === "cancel" ? `Cancelled order ${o.order_name}` : `Refund on ${o.order_name}`;
+        await sql`update naga_log.change_log set actor_type = 'order', actor_name = ${name} where id = ${r.id}`;
+        continue;
+      }
+    }
+    const likely = await likelyActor(sql, shop, productId, at);
+    if (likely) {
+      await sql`update naga_log.change_log set actor_type = ${likely.type}, actor_name = ${likely.name}, actor_email = ${likely.email} where id = ${r.id}`;
+    }
+  }
+}

@@ -4,7 +4,7 @@ import { db } from "../db.server";
 import { SHOP_TZ } from "../lib/query.server";
 import { CATEGORIES } from "../lib/categories";
 import { describeRow, formatValue } from "../lib/format";
-import { currentViewers, recordPresence } from "../lib/presence.server";
+import { currentViewers, recordPresence, resolveProductPending } from "../lib/presence.server";
 
 /**
  * Used by the card on the product page in Shopify admin. Each call records that the signed-in person has the
@@ -30,6 +30,7 @@ async function handle(request: Request) {
       }
     : null;
   if (me) await recordPresence(session.shop, productId, me);
+  await resolveProductPending(session.shop, productId).catch(() => {});
 
   const [rows, viewers] = await Promise.all([
     db()`
