@@ -1,0 +1,11 @@
+api_version = "2026-10"
+
+[[extensions]]
+type = "ui_extension"
+name = "Naga Change Log (collections)"
+handle = "naga-collection-panel"
+description = "Shows recent changes to this collection and who made them"
+
+[[extensions.targeting]]
+target = "admin.collection-details.block.render"
+module = "./src/CollectionPanel.jsx"

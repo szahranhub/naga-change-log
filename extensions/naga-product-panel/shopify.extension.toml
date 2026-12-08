@@ -4,12 +4,8 @@ api_version = "2026-10"
 type = "ui_extension"
 name = "Naga Change Log"
 handle = "naga-product-panel"
-description = "Shows recent changes to this product or collection and who made them"
+description = "Shows recent changes to this product and who made them"
 
 [[extensions.targeting]]
 target = "admin.product-details.block.render"
-module = "./src/ProductPanel.jsx"
-
-[[extensions.targeting]]
-target = "admin.collection-details.block.render"
 module = "./src/ProductPanel.jsx"
