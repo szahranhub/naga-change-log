@@ -1,5 +1,5 @@
 import { db } from "../db.server";
-import { unauthenticated, registerWebhooks } from "../shopify.server";
+import { unauthenticated, WEBHOOK_TOPICS } from "../shopify.server";
 import { bodyHash, normMoney, normTags, normText, numericId, stripHtml, type VariantSnap } from "./diff";
 import { actorFromEvent, classifyEvent, type ShopifyEvent } from "./events";
 import { recordChanges, ensureShop } from "./store.server";
@@ -39,16 +39,26 @@ export async function syncShop(shop: string, budgetMs = 45_000): Promise<SyncRes
     const { admin, session } = await unauthenticated.admin(shop);
 
     const [state] = await db()`select * from naga_log.shops where shop = ${shop}`;
-    if (!state.webhooks_registered_at) {
-      await registerWebhooks({ session });
-      await db()`update naga_log.shops set webhooks_registered_at = now() where shop = ${shop}`;
-      notes.push("change notifications registered");
+    void session;
+    if (!state.webhooks_registered_at || Date.now() - new Date(state.webhooks_registered_at).getTime() > 6 * 3600_000) {
+      notes.push(await ensureWebhooks(shop, admin));
     }
-    if (!state.snapshot_done) notes.push(await seedSnapshots(shop, admin, () => left() > 20_000));
-    notes.push(await syncLiveEvents(shop, admin, () => left() > 20_000));
-    notes.push(await resolvePending(shop));
-    if (!state.backfill_done && left() > 15_000) notes.push(await backfill(shop, admin, () => left() > 12_000));
-    await prune(shop);
+    // Each step runs on its own, so a problem in one doesn't stop the others.
+    const step = async (name: string, fn: () => Promise<string>) => {
+      try {
+        notes.push(await fn());
+      } catch (err) {
+        const msg = (err as Error).message ?? String(err);
+        console.error(`sync step ${name} failed for ${shop}`, err);
+        notes.push(`${name} failed: ${msg.split("\n")[0].slice(0, 160)}`);
+        error ??= `${name}: ${msg.split("\n")[0].slice(0, 160)}`;
+      }
+    };
+    if (!state.snapshot_done) await step("catalogue", () => seedSnapshots(shop, admin, () => left() > 20_000));
+    await step("activity", () => syncLiveEvents(shop, admin, () => left() > 20_000));
+    await step("attribution", () => resolvePending(shop));
+    if (!state.backfill_done && left() > 15_000) await step("history", () => backfill(shop, admin, () => left() > 12_000));
+    await step("cleanup", async () => { await prune(shop); return ""; });
   } catch (err) {
     error = (err as Error).message ?? String(err);
     console.error(`sync for ${shop} stopped early`, err);
@@ -57,6 +67,31 @@ export async function syncShop(shop: string, budgetMs = 45_000): Promise<SyncRes
   const note = notes.filter(Boolean).join("; ");
   await db()`update naga_log.shops set last_sync_at = now(), last_sync_note = ${note} where shop = ${shop}`;
   return { shop, notes, error };
+}
+
+// ---------- change notifications ----------
+
+/** Subscribe to each change notification separately, and report any Shopify refuses instead of stopping. */
+async function ensureWebhooks(shop: string, admin: Admin): Promise<string> {
+  const uri = `${(process.env.SHOPIFY_APP_URL ?? "").replace(/\/$/, "")}/webhooks`;
+  const existing = await gql<{ webhookSubscriptions: { nodes: Array<{ topic: string; uri: string | null }> } }>(
+    admin, `{ webhookSubscriptions(first: 100) { nodes { topic uri } } }`);
+  const have = new Set(existing.webhookSubscriptions.nodes.filter((n) => n.uri === uri).map((n) => n.topic));
+  const refused: string[] = [];
+  for (const topic of WEBHOOK_TOPICS) {
+    if (have.has(topic)) continue;
+    try {
+      const res = await gql<{ webhookSubscriptionCreate: { userErrors: Array<{ message: string }> } }>(admin, `
+        mutation($topic: WebhookSubscriptionTopic!, $uri: String!) {
+          webhookSubscriptionCreate(topic: $topic, webhookSubscription: { uri: $uri }) { userErrors { message } } }`,
+        { topic, uri });
+      if (res.webhookSubscriptionCreate.userErrors.length) refused.push(topic);
+    } catch {
+      refused.push(topic);
+    }
+  }
+  await db()`update naga_log.shops set webhooks_registered_at = now(), webhooks_refused = ${refused} where shop = ${shop}`;
+  return refused.length ? `Shopify refused notifications: ${refused.join(", ")}` : "change notifications active";
 }
 
 // ---------- first import of current prices, stock and product details ----------

@@ -68,5 +68,6 @@ export async function importState(shop: string) {
     lastSyncNote: (s.last_sync_note as string | null) ?? null,
     installedAt: new Date(s.installed_at).toISOString(),
     complete: Boolean(s.snapshot_done && s.backfill_done),
+    webhooksRefused: (s.webhooks_refused as string[] | null) ?? [],
   };
 }

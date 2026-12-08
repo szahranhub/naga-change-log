@@ -12,6 +12,7 @@ export type ImportState = {
   lastSyncAt: string | null;
   lastSyncNote: string | null;
   complete: boolean;
+  webhooksRefused?: string[];
 };
 
 type SyncResult = { state: ImportState | null; error: string | null };

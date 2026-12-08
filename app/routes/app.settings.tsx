@@ -78,6 +78,22 @@ export default function Settings() {
       </s-button>
       {dirty && <s-button slot="secondary-actions" onClick={() => setDraft(settings)}>Discard changes</s-button>}
 
+      {state && state.webhooksRefused.length > 0 && (
+        <s-banner tone="warning" heading="Shopify isn't sending some change notifications">
+          <s-stack gap="small">
+            <s-paragraph>
+              {`Not allowed yet: ${state.webhooksRefused.map((t) => t.toLowerCase().replace(/_/g, " ")).join(", ")}. `}
+              Order notifications carry customer details, so Shopify asks apps to declare why they need them.
+            </s-paragraph>
+            <s-paragraph>
+              To fix it: in the Shopify Dev Dashboard open Naga Change Log, go to API access, find Protected customer data
+              access, choose Request access, select the reason "Store management" (or similar), save, then press Sync now here.
+              Everything else is recorded normally in the meantime.
+            </s-paragraph>
+          </s-stack>
+        </s-banner>
+      )}
+
       <s-section heading="Data & sync">
         <s-stack gap="base">
           <s-paragraph color="subdued">
