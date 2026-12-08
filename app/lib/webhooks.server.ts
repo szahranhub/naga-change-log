@@ -14,6 +14,34 @@ type AdminGraphql = { graphql: (query: string, opts?: { variables?: Record<strin
 const NOT_REPORTED: Actor = { type: "unknown", name: "Staff or app (not reported by Shopify)" };
 
 export async function handleWebhook(topic: string, shop: string, payload: Payload, admin?: AdminGraphql) {
+  await dispatch(topic, shop, payload, admin);
+  // Stock moves and the order or refund behind them arrive in either order: pair them up straight away.
+  if (/^(ORDERS_|REFUNDS_|INVENTORY_LEVELS_UPDATE)/.test(topic.toUpperCase().replace("/", "_"))) {
+    await matchPendingStock(shop).catch((err) => console.error("matchPendingStock failed", err));
+  }
+}
+
+/** Name the order, cancellation or refund behind stock changes that are still "Being identified". */
+export async function matchPendingStock(shop: string) {
+  await db()`
+    update naga_log.change_log c
+    set actor_type = 'order',
+        actor_name = case r.kind when 'order' then 'Order ' || r.order_name
+                                 when 'cancel' then 'Cancelled order ' || r.order_name
+                                 else 'Refund on ' || r.order_name end
+    from (select distinct on (c2.id) c2.id as cid, r2.kind, r2.order_name
+          from naga_log.change_log c2
+          join naga_log.recent_order_items r2
+            on r2.shop = c2.shop and r2.variant_id = c2.resource_id
+           and r2.kind = any(case when c2.delta < 0 then array['order'] else array['refund','cancel'] end)
+           and r2.created_at between c2.occurred_at - interval '5 minutes' and c2.occurred_at + interval '2 minutes'
+          where c2.shop = ${shop} and c2.actor_type = 'pending' and c2.category = 'inventory'
+            and c2.delta is not null and c2.occurred_at > now() - interval '2 hours'
+          order by c2.id, abs(extract(epoch from r2.created_at - c2.occurred_at))) r
+    where c.id = r.cid`;
+}
+
+async function dispatch(topic: string, shop: string, payload: Payload, admin?: AdminGraphql) {
   const t = topic.toUpperCase().replace("/", "_");
   const now = new Date();
   switch (t) {
