@@ -4,7 +4,7 @@ import { db } from "../db.server";
 export async function loader() {
   try {
     await db()`select 1 from naga_log.settings limit 1`;
-    return Response.json({ app: "ok", database: "ok" });
+    return Response.json({ app: "ok", database: "ok", shopify: shopifyConfig() });
   } catch (err) {
     const e = err as Error & { code?: string };
     return Response.json(
@@ -77,4 +77,20 @@ async function probeHosts() {
     }
   }
   return results;
+}
+
+/** Shopify settings, without the secret itself: the Client ID is public; only the secret's shape is shown. */
+function shopifyConfig() {
+  const key = process.env.SHOPIFY_API_KEY ?? "";
+  const secret = process.env.SHOPIFY_API_SECRET ?? "";
+  return {
+    apiKey: key || "not set",
+    apiKeyHasSpaces: /\s/.test(key),
+    secretSet: secret.length > 0,
+    secretLength: secret.length,
+    secretHasSpacesOrQuotes: /\s|["']/.test(secret),
+    secretLooksLikeClientSecret: /^shpss_/.test(secret.trim()),
+    appUrl: process.env.SHOPIFY_APP_URL || "not set",
+    scopes: process.env.SCOPES || "not set",
+  };
 }
