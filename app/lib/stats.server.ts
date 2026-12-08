@@ -1,11 +1,13 @@
 import { db } from "../db.server";
-import { SHOP_TZ } from "./query.server";
+import { SHOP_TZ, notHidden } from "./query.server";
+import { ORDERS_GROUP } from "./categories";
 import { HISTORY_DAYS } from "./history";
 
 /** Figures for the Home page. */
 export async function homeStats(shop: string, hidden: string[]) {
   const sql = db();
-  const visible = hidden.length ? sql`and actor_name <> all(${hidden})` : sql``;
+  const clauses = notHidden(hidden);
+  const visible = clauses.length ? clauses.reduce((a, c) => sql`${a} and ${c}`, sql``) : sql``;
   const [totals] = await sql`
     select
       count(*) filter (where occurred_at >= date_trunc('day', now() at time zone ${SHOP_TZ}) at time zone ${SHOP_TZ})::int as today,
@@ -24,14 +26,14 @@ export async function homeStats(shop: string, hidden: string[]) {
         (date_trunc('day', now() at time zone ${SHOP_TZ}))::date, interval '1 day')::date as d)
     select to_char(days.d, 'DD Mon') as label, count(c.id)::int as n
     from days left join naga_log.change_log c
-      on c.shop = ${shop} and (c.occurred_at at time zone ${SHOP_TZ})::date = days.d ${hidden.length ? sql`and c.actor_name <> all(${hidden})` : sql``}
+      on c.shop = ${shop} and (c.occurred_at at time zone ${SHOP_TZ})::date = days.d ${notHidden(hidden, "c.").reduce((a, c) => sql`${a} and ${c}`, sql``)}
     group by days.d order by days.d`;
 
   const topActors = await sql`
-    select actor_name as name, max(actor_type) as type, count(*)::int as n
+    select case when actor_type = 'order' then ${ORDERS_GROUP} else actor_name end as name, max(actor_type) as type, count(*)::int as n
     from naga_log.change_log
     where shop = ${shop} and occurred_at > now() - interval '7 days' and actor_type <> 'pending' ${visible}
-    group by actor_name order by n desc limit 6`;
+    group by 1 order by n desc limit 6`;
 
   const byCategory = await sql`
     select category, count(*)::int as n from naga_log.change_log

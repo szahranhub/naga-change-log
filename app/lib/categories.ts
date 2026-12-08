@@ -18,3 +18,6 @@ export const CATEGORIES: Record<string, string> = {
   other: "Other",
 };
 
+
+/** One entry standing for every "Order #1234", "Refund on #1234" and "Cancelled order #1234" source. */
+export const ORDERS_GROUP = "Orders, refunds & cancellations";

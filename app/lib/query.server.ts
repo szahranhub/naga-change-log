@@ -1,5 +1,5 @@
 import { db } from "../db.server";
-import { CATEGORIES, PAGE_SIZE } from "./categories";
+import { CATEGORIES, ORDERS_GROUP, PAGE_SIZE } from "./categories";
 
 export { CATEGORIES, PAGE_SIZE };
 
@@ -21,12 +21,24 @@ export function parseFilters(url: URL): LogFilters {
   };
 }
 
+/** SQL that leaves out the hidden sources; the orders group stands for every order, refund and cancellation. */
+export function notHidden(hidden: string[], prefix = "") {
+  const sql = db();
+  const names = hidden.filter((h) => h !== ORDERS_GROUP);
+  const col = (c: string) => sql(`${prefix}${c}`);
+  const parts = [];
+  if (names.length) parts.push(sql`${col("actor_name")} <> all(${names})`);
+  if (hidden.includes(ORDERS_GROUP)) parts.push(sql`${col("actor_type")} <> 'order'`);
+  return parts;
+}
+
 function where(shop: string, f: LogFilters) {
   const sql = db();
   const parts = [sql`shop = ${shop}`];
   if (f.cats.length) parts.push(sql`category = any(${f.cats})`);
-  if (f.actor) parts.push(sql`actor_name = ${f.actor}`);
-  else if (!f.showHidden && f.hidden.length) parts.push(sql`actor_name <> all(${f.hidden})`);
+  if (f.actor === ORDERS_GROUP) parts.push(sql`actor_type = 'order'`);
+  else if (f.actor) parts.push(sql`actor_name = ${f.actor}`);
+  else if (!f.showHidden && f.hidden.length) parts.push(...notHidden(f.hidden));
   if (f.from) parts.push(sql`occurred_at >= (${f.from}::date)::timestamp at time zone ${SHOP_TZ}`);
   if (f.to) parts.push(sql`occurred_at < (${f.to}::date + 1)::timestamp at time zone ${SHOP_TZ}`);
   for (const word of f.q.toLowerCase().split(/\s+/).filter(Boolean).slice(0, 5)) {
@@ -71,7 +83,9 @@ export async function getEntry(shop: string, id: number) {
 export async function filterOptions(shop: string) {
   const sql = db();
   const actors = await sql`
-    select actor_name, max(actor_type) as actor_type, count(*)::int as n from naga_log.change_log
-    where shop = ${shop} and actor_type <> 'pending' group by actor_name order by n desc limit 100`;
+    select case when actor_type = 'order' then ${ORDERS_GROUP} else actor_name end as actor_name,
+           max(actor_type) as actor_type, count(*)::int as n from naga_log.change_log
+    where shop = ${shop} and actor_type <> 'pending'
+    group by 1 order by n desc limit 100`;
   return { actors: actors.map((a) => ({ name: a.actor_name as string, type: a.actor_type as string, n: a.n as number })) };
 }
