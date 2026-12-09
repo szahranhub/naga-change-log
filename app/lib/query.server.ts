@@ -32,17 +32,64 @@ export function notHidden(hidden: string[], prefix = "") {
   return parts;
 }
 
+/** A person's name also finds their "Likely: name" and "name (via App)" entries. */
+export function actorMatch(actor: string) {
+  const sql = db();
+  if (actor === ORDERS_GROUP) return sql`actor_type = 'order'`;
+  const esc = actor.replace(/[\\%_]/g, "\\$&");
+  return sql`(actor_name = ${actor} or actor_name = ${"Likely: " + actor}
+    or actor_name like ${esc + " (via %"} or actor_name like ${"Likely: " + esc + " (%"})`;
+}
+
+export const SUMMARY_PERIODS = { "24h": 1, "7d": 7, "30d": 30 } as const;
+export type SummaryPeriod = keyof typeof SUMMARY_PERIODS;
+
+/** What one person (or source) did in the last 24 hours, 7 days or 30 days. */
+export async function personSummary(shop: string, actor: string, period: SummaryPeriod) {
+  const sql = db();
+  const days = SUMMARY_PERIODS[period];
+  const base = sql`shop = ${shop} and occurred_at > now() - ${days + " days"}::interval and ${actorMatch(actor)}`;
+  const [totals] = await sql`
+    select count(*)::int as total, count(distinct coalesce(product_id, resource_id))::int as items,
+           min(occurred_at) as first, max(occurred_at) as last
+    from naga_log.change_log where ${base}`;
+  const byCategory = await sql`
+    select category, count(*)::int as n,
+      count(*) filter (where delta::numeric > 0)::int as up_n,
+      count(*) filter (where delta::numeric < 0)::int as down_n,
+      coalesce(sum(delta::numeric) filter (where delta::numeric > 0), 0)::float as up_sum,
+      coalesce(sum(delta::numeric) filter (where delta::numeric < 0), 0)::float as down_sum
+    from naga_log.change_log where ${base} group by category order by n desc`;
+  const top = await sql`
+    select coalesce(product_id, resource_id) as id, max(resource_title) as title, count(*)::int as n
+    from naga_log.change_log where ${base} group by 1 order by n desc limit 5`;
+  const hourly = period === "24h";
+  const step = hourly ? sql`interval '1 hour'` : sql`interval '1 day'`;
+  const unit = hourly ? sql`'hour'` : sql`'day'`;
+  const span = hourly ? sql`interval '23 hours'` : sql`${(days - 1) + " days"}::interval`;
+  const timeline = await sql`
+    with b as (select generate_series(date_trunc(${unit}, now() at time zone ${SHOP_TZ}) - ${span},
+                                      date_trunc(${unit}, now() at time zone ${SHOP_TZ}), ${step}) as t)
+    select to_char(b.t, ${hourly ? "HH24" : "DD Mon"}) as label, count(c.id)::int as n
+    from b left join naga_log.change_log c
+      on c.shop = ${shop}
+      and date_trunc(${unit}, c.occurred_at at time zone ${SHOP_TZ}) = b.t
+      and ${actorMatch(actor)}
+    group by b.t order by b.t`;
+  return {
+    totals: totals as { total: number; items: number; first: string | null; last: string | null },
+    byCategory: byCategory as unknown as Array<{ category: string; n: number; up_n: number; down_n: number; up_sum: number; down_sum: number }>,
+    top: top as unknown as Array<{ id: number | null; title: string | null; n: number }>,
+    timeline: timeline as unknown as Array<{ label: string; n: number }>,
+  };
+}
+
 function where(shop: string, f: LogFilters) {
   const sql = db();
   const parts = [sql`shop = ${shop}`];
   if (f.cats.length) parts.push(sql`category = any(${f.cats})`);
   if (f.actor === ORDERS_GROUP) parts.push(sql`actor_type = 'order'`);
-  else if (f.actor) {
-    // A person's name also finds their "Likely: name" and "name (via App)" entries.
-    const esc = f.actor.replace(/[\\%_]/g, "\\$&");
-    parts.push(sql`(actor_name = ${f.actor} or actor_name = ${"Likely: " + f.actor}
-      or actor_name like ${esc + " (via %"} or actor_name like ${"Likely: " + esc + " (%"})`);
-  }
+  else if (f.actor) parts.push(actorMatch(f.actor));
   else if (!f.showHidden && f.hidden.length) parts.push(...notHidden(f.hidden));
   if (f.from) parts.push(sql`occurred_at >= (${f.from}::date)::timestamp at time zone ${SHOP_TZ}`);
   if (f.to) parts.push(sql`occurred_at < (${f.to}::date + 1)::timestamp at time zone ${SHOP_TZ}`);

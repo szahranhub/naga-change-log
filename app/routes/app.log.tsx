@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { useLoaderData, useNavigation, useSearchParams, type LoaderFunctionArgs } from "react-router";
 import { authenticate } from "../shopify.server";
-import { SHOP_TZ, filterOptions, parseFilters, queryLog } from "../lib/query.server";
+import { SHOP_TZ, SUMMARY_PERIODS, filterOptions, parseFilters, personSummary, queryLog, type SummaryPeriod } from "../lib/query.server";
+import { Bars } from "../components/Bars";
 import { CATEGORIES, PAGE_SIZE } from "../lib/categories";
 import { getSettings } from "../lib/settings.server";
 import { shopState } from "../lib/store.server";
@@ -11,16 +12,24 @@ export async function loader({ request }: LoaderFunctionArgs) {
   const { session } = await authenticate.admin(request);
   const settings = await getSettings(session.shop);
   const f = { ...parseFilters(new URL(request.url)), hidden: settings.hiddenActors };
-  const [{ rows, hasNext }, opts, state] = await Promise.all([
+  const asked = new URL(request.url).searchParams.get("sum") ?? "";
+  const period: SummaryPeriod = asked in SUMMARY_PERIODS ? (asked as SummaryPeriod) : "7d";
+  const [{ rows, hasNext }, opts, state, summary] = await Promise.all([
     queryLog(session.shop, f),
     filterOptions(session.shop),
     shopState(session.shop),
+    f.actor ? personSummary(session.shop, f.actor, period) : Promise.resolve(null),
   ]);
   const fmt = new Intl.DateTimeFormat("en-GB", {
     timeZone: SHOP_TZ, day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit",
   });
   return {
     filters: f,
+    period,
+    summary: summary && {
+      ...summary,
+      lastLabel: summary.totals.last ? fmt.format(new Date(summary.totals.last)) : "—",
+    },
     hasNext,
     actors: opts.actors,
     hiddenCount: settings.hiddenActors.length,
@@ -41,7 +50,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
 }
 
 export default function ChangeLog() {
-  const { rows, hasNext, filters, actors, importing, hiddenCount } = useLoaderData<typeof loader>();
+  const { rows, hasNext, filters, actors, importing, hiddenCount, summary, period } = useLoaderData<typeof loader>();
   const [params, setParams] = useSearchParams();
   const nav = useNavigation();
   const [q, setQ] = useState(filters.q);
@@ -97,6 +106,81 @@ export default function ChangeLog() {
         <s-banner tone="info" heading="Import in progress">
           Older entries keep appearing while the import runs. You can follow and control it on the Home page.
         </s-banner>
+      )}
+
+      {summary && filters.actor && (
+        <s-section heading={`Summary: ${filters.actor}`}>
+          <s-stack gap="base">
+            <s-stack direction="inline" gap="small-200">
+              {([["24h", "Last 24 hours"], ["7d", "Last 7 days"], ["30d", "Last 30 days"]] as const).map(([k, label]) => (
+                <s-button key={k} variant={period === k ? "primary" : "secondary"} onClick={() => update({ sum: k })}>{label}</s-button>
+              ))}
+            </s-stack>
+            {summary.totals.total === 0 ? (
+              <s-paragraph color="subdued">No changes by {filters.actor} in this period.</s-paragraph>
+            ) : (
+              <>
+                <s-grid gridTemplateColumns="repeat(auto-fit, minmax(160px, 1fr))" gap="small">
+                  <s-box padding="base" borderWidth="base" borderRadius="base">
+                    <s-text color="subdued">Changes</s-text><s-heading>{summary.totals.total.toLocaleString("en")}</s-heading>
+                  </s-box>
+                  <s-box padding="base" borderWidth="base" borderRadius="base">
+                    <s-text color="subdued">Items touched</s-text><s-heading>{summary.totals.items.toLocaleString("en")}</s-heading>
+                  </s-box>
+                  <s-box padding="base" borderWidth="base" borderRadius="base">
+                    <s-text color="subdued">Last change</s-text><s-heading>{summary.lastLabel}</s-heading>
+                  </s-box>
+                </s-grid>
+                <s-grid gridTemplateColumns="repeat(auto-fit, minmax(320px, 1fr))" gap="base">
+                  <s-stack gap="small">
+                    <s-heading>What was done</s-heading>
+                    <s-table>
+                      <s-table-header-row>
+                        <s-table-header listSlot="primary">Type</s-table-header>
+                        <s-table-header format="numeric">Changes</s-table-header>
+                        <s-table-header>Breakdown</s-table-header>
+                      </s-table-header-row>
+                      <s-table-body>
+                        {summary.byCategory.map((c) => {
+                          const net = c.up_sum + c.down_sum;
+                          const detail = c.category === "inventory"
+                            ? `${c.up_n} increased (+${c.up_sum}), ${c.down_n} decreased (${c.down_sum}), net ${net > 0 ? "+" : ""}${net} units`
+                            : c.category === "price" || c.category === "compare_at_price"
+                              ? `${c.up_n} raised, ${c.down_n} lowered`
+                              : "";
+                          return (
+                            <s-table-row key={c.category}>
+                              <s-table-cell><s-link onClick={() => update({ cat: c.category })}>{CATEGORIES[c.category] ?? c.category}</s-link></s-table-cell>
+                              <s-table-cell>{c.n.toLocaleString("en")}</s-table-cell>
+                              <s-table-cell>{detail}</s-table-cell>
+                            </s-table-row>
+                          );
+                        })}
+                      </s-table-body>
+                    </s-table>
+                    {summary.top.length > 0 && (
+                      <>
+                        <s-heading>Most changed items</s-heading>
+                        <s-stack gap="small-200">
+                          {summary.top.map((t) => (
+                            <s-stack key={String(t.id)} direction="inline" justifyContent="space-between">
+                              <s-link onClick={() => update({ q: t.title ?? null })}>{t.title ?? `Item ${t.id}`}</s-link>
+                              <s-text>{t.n}</s-text>
+                            </s-stack>
+                          ))}
+                        </s-stack>
+                      </>
+                    )}
+                  </s-stack>
+                  <s-stack gap="small">
+                    <s-heading>{period === "24h" ? "By hour" : "By day"}</s-heading>
+                    <Bars values={summary.timeline.map((t) => t.n)} labels={summary.timeline.map((t) => t.label)} label="Changes over time" />
+                  </s-stack>
+                </s-grid>
+              </>
+            )}
+          </s-stack>
+        </s-section>
       )}
 
       <s-section padding="none">
