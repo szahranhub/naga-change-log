@@ -17,6 +17,7 @@ export async function handleWebhook(topic: string, shop: string, payload: Payloa
   await dispatch(topic, shop, payload, admin);
   // Stock moves and the order or refund behind them arrive in either order: pair them up straight away.
   if (/^(ORDERS_|REFUNDS_|INVENTORY_LEVELS_UPDATE)/.test(topic.toUpperCase().replace("/", "_"))) {
+    await matchLateIntents(shop).catch((err) => console.error("matchLateIntents failed", err));
     await matchPendingStock(shop).catch((err) => console.error("matchPendingStock failed", err));
   }
 }
@@ -39,6 +40,39 @@ export async function matchPendingStock(shop: string) {
             and c2.delta is not null and c2.occurred_at > now() - interval '2 hours'
           order by c2.id, abs(extract(epoch from r2.created_at - c2.occurred_at))) r
     where c.id = r.cid`;
+}
+
+/**
+ * Another app can tell us who it acted for slightly AFTER the change notification was already logged.
+ * Pair such late declarations with the stock or price rows still "Being identified".
+ */
+export async function matchLateIntents(shop: string) {
+  await db()`
+    with hit as (
+      update naga_log.change_log c
+      set actor_type = 'staff', actor_name = i.actor_name, actor_email = i.actor_email
+      from naga_log.pending_edits i
+      join naga_log.variant_snapshots v on v.shop = i.shop and v.inventory_item_id = i.key_id
+      where i.shop = ${shop} and i.status = 'pending' and i.key_type = 'inventory' and i.field = 'available'
+        and i.created_at > now() - interval '30 minutes'
+        and c.shop = i.shop and c.category = 'inventory' and c.actor_type = 'pending'
+        and c.resource_id = v.variant_id and c.new_value = i.new_value
+        and c.occurred_at between i.created_at - interval '30 minutes' and i.created_at + interval '1 minute'
+      returning i.id)
+    update naga_log.pending_edits set status = 'consumed' where id in (select id from hit)`;
+  await db()`
+    with hit as (
+      update naga_log.change_log c
+      set actor_type = 'staff', actor_name = i.actor_name, actor_email = i.actor_email
+      from naga_log.pending_edits i
+      where i.shop = ${shop} and i.status = 'pending' and i.key_type = 'variant'
+        and i.created_at > now() - interval '30 minutes'
+        and c.shop = i.shop and c.resource_type = 'variant' and c.actor_type = 'pending'
+        and c.resource_id = i.key_id and c.new_value = i.new_value
+        and c.field = case i.field when 'price' then 'Price' else 'Compare-at price' end
+        and c.occurred_at between i.created_at - interval '30 minutes' and i.created_at + interval '1 minute'
+      returning i.id)
+    update naga_log.pending_edits set status = 'consumed' where id in (select id from hit)`;
 }
 
 async function dispatch(topic: string, shop: string, payload: Payload, admin?: AdminGraphql) {

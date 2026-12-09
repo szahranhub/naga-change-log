@@ -2,6 +2,7 @@ import { timingSafeEqual } from "node:crypto";
 import type { ActionFunctionArgs } from "react-router";
 import { db } from "../db.server";
 import { normMoney, numericId } from "../lib/diff";
+import { matchLateIntents } from "../lib/webhooks.server";
 
 /**
  * Lets another app (for example Sync Pro) say which person it is acting for, just before it writes to Shopify.
@@ -49,5 +50,6 @@ export async function action({ request }: ActionFunctionArgs) {
   }
   if (!rows.length) return Response.json({ error: "No valid items" }, { status: 400 });
   await db()`insert into naga_log.pending_edits ${db()(rows as never)}`;
+  await matchLateIntents(body.shop).catch((err) => console.error("matchLateIntents failed", err));
   return Response.json({ ok: true, recorded: rows.length });
 }
