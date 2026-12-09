@@ -37,7 +37,12 @@ function where(shop: string, f: LogFilters) {
   const parts = [sql`shop = ${shop}`];
   if (f.cats.length) parts.push(sql`category = any(${f.cats})`);
   if (f.actor === ORDERS_GROUP) parts.push(sql`actor_type = 'order'`);
-  else if (f.actor) parts.push(sql`actor_name = ${f.actor}`);
+  else if (f.actor) {
+    // A person's name also finds their "Likely: name" and "name (via App)" entries.
+    const esc = f.actor.replace(/[\\%_]/g, "\\$&");
+    parts.push(sql`(actor_name = ${f.actor} or actor_name = ${"Likely: " + f.actor}
+      or actor_name like ${esc + " (via %"} or actor_name like ${"Likely: " + esc + " (%"})`);
+  }
   else if (!f.showHidden && f.hidden.length) parts.push(...notHidden(f.hidden));
   if (f.from) parts.push(sql`occurred_at >= (${f.from}::date)::timestamp at time zone ${SHOP_TZ}`);
   if (f.to) parts.push(sql`occurred_at < (${f.to}::date + 1)::timestamp at time zone ${SHOP_TZ}`);
